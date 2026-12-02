@@ -1350,7 +1350,7 @@ export const JournalEditForm: React.FC<JournalEditFormProps> = ({
       let data = await response.json();
 
       // 중복 번호 발생 시 (409 Conflict)
-      if (response.status === 409) {
+      if (response.status === 409 && data.code !== "JOURNAL_OFFICE_CHANGED") {
         // 사용자에게 확인 요청
         if (window.confirm(data.message || "중복된 번호가 감지되었습니다. 계속 진행하시겠습니까?")) {
           // 승인 시 confirm_duplicate 플래그 추가하여 재전송

@@ -27,6 +27,8 @@ import {
 } from "@/lib/national-support/eligibility";
 import { describeNationalSupportLookupError } from "@/lib/national-support/lookup-error-display";
 
+const alignedSelectClassName = "h-11 bg-[length:16px_16px] bg-[position:right_6px_center] py-2 pr-6 text-base font-normal md:h-10 md:text-sm";
+
 function NationalSupportLookupFailure({ message }: { message: string | null | undefined }) {
   const display = describeNationalSupportLookupError(message ?? "");
   return (
@@ -160,6 +162,7 @@ export const MeasurementDayAssignmentCard: React.FC<MeasurementDayAssignmentCard
         <div>
           <label className="mb-1 block text-xs font-semibold text-slate-500">보고서 담당자</label>
           <Select
+            className={alignedSelectClassName}
             options={[
               { value: "", label: "선택" },
               ...dayMeasurers.map((member) => ({ value: String(member.id), label: member.name })),
@@ -245,6 +248,29 @@ export const MeasurementTargetBusinessFormSections: React.FC<
 }) => {
   const isCreate = mode === "create";
   const isAdHocPeriod = Boolean(value.period?.includes("(수시)"));
+  const automaticSupportStatus = isCreate
+    ? isAdHocPeriod
+      ? "비대상"
+      : hasNationalSupportApplicationInformation({
+          industrial_accident_number: value.sanjae,
+          commencement_number: value.commencement,
+          representative_name: value.national_support_representative_name || value.representative_name,
+          manager_name: value.manager_name,
+          manager_mobile: value.manager_mobile,
+        })
+        ? "자동 신청"
+        : hasNationalSupportLookupInformation({
+            industrial_accident_number: value.sanjae,
+            commencement_number: value.commencement,
+            representative_name: value.national_support_representative_name || value.representative_name,
+          })
+          ? "조회 대기"
+          : "정보 부족"
+    : getNationalSupportDisplayStatus({
+        ...value,
+        industrial_accident_number: value.sanjae || value.industrial_accident_number,
+        commencement_number: value.commencement || value.commencement_number,
+      });
   const [jurisdictionPreviewStatus, setJurisdictionPreviewStatus] =
     React.useState<JurisdictionPreviewStatus>("idle");
   const previewRequestSequence = React.useRef(0);
@@ -398,13 +424,13 @@ export const MeasurementTargetBusinessFormSections: React.FC<
               측정주기{isCreate && <span className="text-red-500"> *</span>}
             </label>
             <Select
+              className={`${alignedSelectClassName} ${value.period?.includes("(수시)") ? "text-red-500" : ""}`}
               options={PERIOD_OPTIONS}
               value={value.period || ""}
               onChange={(event) => {
                 onPeriodChange?.(event.target.value);
                 if (!onPeriodChange) onChange({ period: event.target.value });
               }}
-              className={value.period?.includes("(수시)") ? "font-bold text-red-500" : ""}
             />
           </div>
           <div className="col-span-3">
@@ -452,6 +478,7 @@ export const MeasurementTargetBusinessFormSections: React.FC<
           <div className="col-span-6">
             <label className="mb-1 block text-sm font-medium text-slate-700">업종</label>
             <Select
+              className={alignedSelectClassName}
               options={businessCategories.map((category) =>
                 category.value === "" ? { ...category, label: "선택" } : category
               )}
@@ -552,6 +579,7 @@ export const MeasurementTargetBusinessFormSections: React.FC<
           <div>
             <label className="mb-1 block text-sm font-medium text-slate-700">계획담당</label>
             <Select
+              className={alignedSelectClassName}
               options={planManagerOptions}
               value={value.plan_manager || ""}
               onChange={(event) => onChange({ plan_manager: event.target.value })}
@@ -585,46 +613,30 @@ export const MeasurementTargetBusinessFormSections: React.FC<
           </div>
           <div>
             <label className="mb-1 block text-sm font-medium text-slate-700">국고지원여부</label>
-            <div className="flex min-h-10 items-center rounded-md border border-slate-200 bg-slate-50 px-3 text-sm font-medium text-slate-700">
-              {manualNationalSupportIntent.enabled && !isAdHocPeriod ? (
-                <Select
-                  value={manualNationalSupportIntent.draft || ""}
-                  onChange={(event) => onManualNationalSupportIntentChange?.({
-                    enabled: true,
-                    draft: event.target.value === "대상" || event.target.value === "비대상"
-                      ? event.target.value
-                      : null,
-                  })}
-                  options={[
-                    { value: "", label: "선택" },
-                    { value: "대상", label: "대상" },
-                    { value: "비대상", label: "비대상" },
-                  ]}
-                />
-              ) : (isCreate
-                ? value.period?.includes("(수시)")
-                  ? "비대상"
-                  : hasNationalSupportApplicationInformation({
-                        industrial_accident_number: value.sanjae,
-                        commencement_number: value.commencement,
-                        representative_name: value.national_support_representative_name || value.representative_name,
-                        manager_name: value.manager_name,
-                        manager_mobile: value.manager_mobile,
-                      })
-                    ? "자동 신청"
-                    : hasNationalSupportLookupInformation({
-                          industrial_accident_number: value.sanjae,
-                          commencement_number: value.commencement,
-                          representative_name: value.national_support_representative_name || value.representative_name,
-                        })
-                      ? "조회 대기"
-                      : "정보 부족"
-                : getNationalSupportDisplayStatus({
-                    ...value,
-                    industrial_accident_number: value.sanjae || value.industrial_accident_number,
-                    commencement_number: value.commencement || value.commencement_number,
-                  }))}
-            </div>
+            {manualNationalSupportIntent.enabled && !isAdHocPeriod ? (
+              <Select
+                aria-label="국고지원여부"
+                className={`${alignedSelectClassName} text-slate-700`}
+                value={manualNationalSupportIntent.draft || ""}
+                onChange={(event) => onManualNationalSupportIntentChange?.({
+                  enabled: true,
+                  draft: event.target.value === "대상" || event.target.value === "비대상"
+                    ? event.target.value
+                    : null,
+                })}
+                options={[
+                  { value: "", label: "선택" },
+                  { value: "대상", label: "대상" },
+                  { value: "비대상", label: "비대상" },
+                ]}
+              />
+            ) : (
+              <div className={`flex h-11 items-center rounded-lg border border-surface-100 bg-slate-50 px-4 text-base font-normal text-slate-700 md:h-10 md:text-sm ${
+                automaticSupportStatus.length > 6 ? "break-all leading-tight max-[390px]:px-1.5" : ""
+              }`}>
+                {automaticSupportStatus}
+              </div>
+            )}
             {(!isCreate || isAdmin) && !isAdHocPeriod && (
               <label className="mt-1 flex items-center gap-1.5 text-[11px] font-medium text-slate-600">
                 <input
@@ -731,8 +743,8 @@ export const MeasurementTargetBusinessFormSections: React.FC<
         <SectionTitle>측정 일정 및 인력 배정</SectionTitle>
         <div className="mb-4">
           <label className="mb-1 block text-sm font-medium text-slate-700">계획진행</label>
-          <select
-            className={`block h-10 w-full rounded-md border-gray-300 px-3 text-sm shadow-sm focus:border-indigo-500 focus:ring-indigo-500 ${
+          <Select
+            className={`${alignedSelectClassName} ${
               displayedStatus === "실시" || displayedStatus === "확정"
                 ? "bg-green-100 text-green-700"
                 : displayedStatus === "거래종료" ||
@@ -751,11 +763,12 @@ export const MeasurementTargetBusinessFormSections: React.FC<
                   : "미실시"
             }
             onChange={(event) => onChange({ is_registered_text: event.target.value })}
-          >
-            <option value="미실시">미실시</option>
-            <option value="실시">실시</option>
-            <option value="거래종료">거래종료</option>
-          </select>
+            options={[
+              { value: "미실시", label: "미실시" },
+              { value: "실시", label: "실시" },
+              { value: "거래종료", label: "거래종료" },
+            ]}
+          />
           <p className="mt-1 text-xs text-slate-500">거래종료는 날짜 자동 상태보다 우선합니다.</p>
         </div>
         <div className="mb-2 flex items-center justify-between border-b border-slate-200 pb-2">

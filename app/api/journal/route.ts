@@ -171,7 +171,7 @@ export async function POST(request: NextRequest) {
 
     const { data: allExistingJournals, error: existingError } = await supabase
       .from("measurement_journal")
-      .select("id, code, business_name, document_number, sequence_number, five_plus_sequence, commencement_number, national_support_status, updated_at, created_at")
+      .select("id, code, business_name, designated_office, document_number, sequence_number, five_plus_sequence, commencement_number, national_support_status, updated_at, created_at")
       .eq("code", code)
       .eq("measurement_year", measurementYear)
       .eq("measurement_period", measurementPeriod)
@@ -218,7 +218,10 @@ export async function POST(request: NextRequest) {
         // body의 모든 필드를 포함한 업데이트 데이터 준비
         // PUT API와 동일한 방식으로 처리
         // 번호 필드 제외
-        const { document_number, sequence_number, five_plus_sequence, ...bodyWithoutNumbers } = body;
+        const {
+          document_number, sequence_number, five_plus_sequence, designated_office_report_status,
+          ...bodyWithoutNumbers
+        } = body;
 
         const updateData: any = {
           // 번호 필드
@@ -233,6 +236,10 @@ export async function POST(request: NextRequest) {
           measurement_year: measurementYear,
           measurement_period: measurementPeriod,
           designated_office: designatedOffice,
+          ...(toShortName(designatedOffice || "") !== "천안" &&
+            toShortName(existingJournal.designated_office || "") !== toShortName(designatedOffice || "")
+            ? { designated_office_report_status: "미접수" }
+            : {}),
           business_name: business_name || existingJournal.business_name,
           invoice_business_name: body.invoice_business_name || null,
           invoice_business_number: cleanToDigits(body.invoice_business_number),
@@ -296,11 +303,19 @@ export async function POST(request: NextRequest) {
           updateData.measurement_days = parseInt(String(updateData.measurement_days)) || null;
         }
 
-        const { error: updateError } = await supabase
-          .from("measurement_journal")
-          .update(updateData)
-          .eq("id", existingJournal.id);
+        const updateQuery = supabase.from("measurement_journal").update(updateData).eq("id", existingJournal.id);
+        const { data: updated, error: updateError } = await (
+          existingJournal.designated_office == null
+            ? updateQuery.is("designated_office", null)
+            : updateQuery.eq("designated_office", existingJournal.designated_office)
+        ).select("id").maybeSingle();
 
+        if (!updateError && !updated) {
+          return NextResponse.json(
+            { code: "JOURNAL_OFFICE_CHANGED", error: "지정지청이 변경되었거나 측정일지가 삭제되었습니다. 다시 조회한 뒤 수정해 주세요." },
+            { status: 409 },
+          );
+        }
         if (updateError) {
           console.error("측정일지 업데이트 오류:", updateError);
           return NextResponse.json(

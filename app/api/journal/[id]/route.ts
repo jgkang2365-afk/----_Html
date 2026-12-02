@@ -56,7 +56,6 @@ export async function PUT(
 
     // isAdmin 정의 (관리자)
     const isAdmin = user.role === "관리자";
-    const canManageDesignatedOfficeReport = isAdmin || !!user.is_designated_office_report_manager;
 
     // 값 비교 헬퍼 함수
     const areValuesEqual = (val1: any, val2: any): boolean => {
@@ -505,12 +504,11 @@ export async function PUT(
       measurement_days: bodyClean.measurement_days !== undefined ? (parseInt(String(bodyClean.measurement_days)) || null) : existingJournal.measurement_days,
       measurer: bodyClean.measurer !== undefined ? bodyClean.measurer : existingJournal.measurer,
       completion_status: bodyClean.completion_status !== undefined ? bodyClean.completion_status : existingJournal.completion_status,
-      designated_office_report_status:
-        toShortName(finalDesignatedOffice || "") !== "천안"
-          ? "미접수"
-          : canManageDesignatedOfficeReport
-            ? (bodyClean.designated_office_report_status === "접수" ? "접수" : "미접수")
-            : (existingJournal.designated_office_report_status || "미접수"),
+      // 접수 상태는 전용 PATCH가 수정한다. 지청이 비대상 지청으로 바뀔 때만 초기화한다.
+      ...(toShortName(finalDesignatedOffice || "") !== "천안" &&
+        toShortName(existingJournal.designated_office || "") !== toShortName(finalDesignatedOffice || "")
+        ? { designated_office_report_status: "미접수" }
+        : {}),
 
       // K2B/계산서 정보
       k2b_send_date: bodyClean.k2b_send_date !== undefined ? bodyClean.k2b_send_date : existingJournal.k2b_send_date,
@@ -562,12 +560,20 @@ export async function PUT(
     // 여기서는 단순히 업데이트만 수행
 
     // 업데이트 실행
-    const { data: updatedJournal, error: updateError } = await supabase
-      .from("measurement_journal")
-      .update(updateData)
-      .eq("id", journalId)
-      .select()
-      .single();
+    const updateQuery = supabase.from("measurement_journal").update(updateData).eq("id", journalId);
+    // 지청 변경과 접수 상태의 적용 조건이 읽기 이후 달라졌으면 저장을 다시 확인한다.
+    const { data: updatedJournal, error: updateError } = await (
+      existingJournal.designated_office == null
+        ? updateQuery.is("designated_office", null)
+        : updateQuery.eq("designated_office", existingJournal.designated_office)
+    ).select().maybeSingle();
+
+    if (!updateError && !updatedJournal) {
+      return NextResponse.json(
+        { code: "JOURNAL_OFFICE_CHANGED", error: "지정지청이 변경되었거나 측정일지가 삭제되었습니다. 다시 조회한 뒤 수정해 주세요." },
+        { status: 409 },
+      );
+    }
 
     if (updateError) {
       console.error("[측정일지 수정] 업데이트 오류:", updateError);

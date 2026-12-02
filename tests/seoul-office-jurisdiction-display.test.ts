@@ -141,7 +141,7 @@ test("내맘대로 검색·정렬·XLSX에 같은 표준명 사용, 원본 데�
   const sorted = sortResultRows(rows, [{ field: "office_jurisdiction", direction: "asc" }]);
   assert.deepEqual(sorted.map((r) => r.office_jurisdiction), ["서산", "서울강남", "서울서부", "서울청"]);
   const source = readFileSync(path.join(process.cwd(), "components/features/CustomQueryExport.tsx"), "utf8");
-  assert.match(source, /toOfficeDisplayRows\(\(resJson\.data \|\| \[\]\) as any\[\]\)/);
+  assert.match(source, /toOfficeDisplayRows\(result\.data\)/);
   assert.match(source, /const displayedResults = useMemo\(\(\) => sortResultRows\(/);
   assert.match(source, /const excelData = displayedResults\.map\(\(item\) =>/);
 });
