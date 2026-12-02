@@ -25,7 +25,8 @@ export async function PATCH(
 
     const body = await request.json();
     const requestedStatus = String(body.status || "").trim();
-    if (!VALID_STATUSES.has(requestedStatus)) {
+    const expectedStatus = body.expectedStatus;
+    if (!VALID_STATUSES.has(requestedStatus) || (expectedStatus !== undefined && !VALID_STATUSES.has(expectedStatus))) {
       return NextResponse.json({ error: "접수 또는 미접수만 선택할 수 있습니다." }, { status: 400 });
     }
 
@@ -41,26 +42,41 @@ export async function PATCH(
       return NextResponse.json({ error: "측정일지를 찾을 수 없습니다." }, { status: 404 });
     }
 
-    const isCheonan = toShortName(journal.designated_office || "") === "천안";
-    const status = isCheonan ? requestedStatus : "미접수";
-    const { data: updated, error: updateError } = await supabase
+    if (toShortName(journal.designated_office || "") !== "천안" && requestedStatus === "접수") {
+      return NextResponse.json({ error: "천안 지정지청 측정일지만 접수로 변경할 수 있습니다." }, { status: 409 });
+    }
+
+    let updateQuery = supabase
       .from("measurement_journal")
       .update({
-        designated_office_report_status: status,
+        designated_office_report_status: requestedStatus,
         updated_at: new Date().toISOString(),
         updated_by: user.name,
       })
-      .eq("id", params.id)
+      .eq("id", params.id);
+    updateQuery = journal.designated_office == null
+      ? updateQuery.is("designated_office", null)
+      : updateQuery.eq("designated_office", journal.designated_office);
+    if (expectedStatus !== undefined) {
+      updateQuery = updateQuery.eq("designated_office_report_status", expectedStatus);
+    }
+    const { data: updated, error: updateError } = await updateQuery
       .select("id, designated_office_report_status")
-      .single();
+      .maybeSingle();
 
     if (updateError) throw updateError;
+    if (!updated || String(updated.id) !== params.id || updated.designated_office_report_status !== requestedStatus) {
+      return NextResponse.json(
+        { error: "접수 상태나 지정지청이 변경되었습니다. 다시 조회해 현재 값을 확인해 주세요." },
+        { status: 409 },
+      );
+    }
     return NextResponse.json({ success: true, data: updated });
   } catch (error: any) {
     console.error("지정기관선정신고서 접수 상태 변경 오류:", error);
     return NextResponse.json(
       { error: error instanceof Error ? error.message : "상태 변경 중 오류가 발생했습니다." },
-      { status: error?.message === "Forbidden" ? 403 : 500 }
+      { status: error?.message === "Forbidden" ? 403 : error?.message === "Unauthorized" ? 401 : 500 }
     );
   }
 }

@@ -74,6 +74,7 @@ interface PendingReportStatusChange {
   previousStatus: string;
   nextStatus: string;
   selected: boolean;
+  error?: string;
 }
 
 
@@ -88,7 +89,6 @@ export const CustomQueryExport: React.FC = () => {
 
   // 상태 관리
   const [rawData, setRawData] = useState<any[]>([]);
-  const [filteredResults, setFilteredResults] = useState<any[]>([]);
   const [resultSearchQuery, setResultSearchQuery] = useState("");
   const [resultSearchQueryInput, setResultSearchQueryInput] = useState("");
   const [resultSearchFields, setResultSearchFields] = useState<string[]>([...DEFAULT_RESULT_SEARCH_FIELDS]);
@@ -104,6 +104,9 @@ export const CustomQueryExport: React.FC = () => {
   const [pendingReportStatusChanges, setPendingReportStatusChanges] = useState<Record<string, PendingReportStatusChange>>({});
   const [isReportStatusReviewOpen, setIsReportStatusReviewOpen] = useState(false);
   const [isSavingReportStatuses, setIsSavingReportStatuses] = useState(false);
+  const summaryRequestId = useRef(0);
+  const reportSaveRevision = useRef(0);
+  const reportSaveInFlight = useRef(false);
 
   // 동적 필터 조건 상태
   const [filters, setFilters] = useState<FilterRule[]>([]);
@@ -269,30 +272,34 @@ export const CustomQueryExport: React.FC = () => {
 
   // 1. 서버 API로부터 데이터베이스 전체 또는 필터링 로드
   const fetchRawData = async () => {
+    const requestId = ++summaryRequestId.current;
+    const params = new URLSearchParams();
+    if (loadYear) params.append("measurementYear", loadYear);
+    if (loadPeriod) params.append("measurementPeriod", loadPeriod);
+    setLoading(true);
+    setError(null);
+
     try {
-      setLoading(true);
-      setError(null);
-
-      const params = new URLSearchParams();
-      if (loadYear) params.append("measurementYear", loadYear);
-      if (loadPeriod) params.append("measurementPeriod", loadPeriod);
-
-      const response = await fetch(`/api/summary?${params.toString()}`);
-      if (!response.ok) {
-        throw new Error("서버로부터 데이터를 로드하지 못했습니다.");
+      // A read that overlapped a save may have received the pre-save snapshot.
+      while (requestId === summaryRequestId.current) {
+        const revision = reportSaveRevision.current;
+        const response = await fetch(`/api/summary?${params}`, { cache: "no-store" });
+        const result = await response.json();
+        if (requestId !== summaryRequestId.current) return;
+        if (revision !== reportSaveRevision.current) continue;
+        if (!response.ok || result.success !== true || !Array.isArray(result.data) || result.count !== result.data.length) {
+          throw new Error(result.error || "서버로부터 전체 데이터를 로드하지 못했습니다.");
+        }
+        setRawData(toOfficeDisplayRows(result.data));
+        return;
       }
-
-      const resJson = await response.json();
-      // 화면·검색·정렬·XLSX에 동일한 표시명 사용. 원본 API/DB는 변경하지 않습니다.
-      const list = toOfficeDisplayRows((resJson.data || []) as any[]);
-      setRawData(list);
-      setPendingReportStatusChanges({});
-      setIsReportStatusReviewOpen(false);
     } catch (err: any) {
+      if (requestId !== summaryRequestId.current) return;
       console.error("데이터 로딩 실패:", err);
+      setRawData([]);
       setError(err.message || "데이터 조회 중 오류 발생");
     } finally {
-      setLoading(false);
+      if (requestId === summaryRequestId.current) setLoading(false);
     }
   };
 
@@ -427,23 +434,18 @@ export const CustomQueryExport: React.FC = () => {
     }
   };
 
-  // 4. 로우 데이터에 대해 필터 적용
-  useEffect(() => {
-    if (filters.length === 0) {
-      setFilteredResults(rawData);
-      return;
-    }
-
-    const filtered = rawData.filter((item) => {
-      // 모든 필터 규칙을 만족해야 함 (AND 결합)
-      return filters.every((rule) => {
-        if (!rule.field) return true;
-        return matchFilter(item, rule);
-      });
-    });
-
-    setFilteredResults(filtered);
-  }, [rawData, filters]);
+  // Keep drafts separate from fetched rows so a refresh never clears a pending edit.
+  const filteredResults = useMemo(() => {
+    const rows = Object.keys(pendingReportStatusChanges).length
+      ? rawData.map(row => {
+          const draft = pendingReportStatusChanges[String(row.journal_id || row.id)];
+          return draft ? { ...row, designated_office_report_status: draft.nextStatus } : row;
+        })
+      : rawData;
+    return filters.length
+      ? rows.filter(item => filters.every(rule => !rule.field || matchFilter(item, rule)))
+      : rows;
+  }, [rawData, filters, pendingReportStatusChanges]);
 
   // 5. 필터 규칙 편집 핸들러
   const handleAddFilter = () => {
@@ -630,15 +632,8 @@ export const CustomQueryExport: React.FC = () => {
     }
   };
 
-  const updateReportStatusRows = (rows: any[], rowKey: string, status: string) =>
-    rows.map((row) =>
-      String(row.journal_id || row.id) === rowKey
-        ? { ...row, designated_office_report_status: status }
-        : row
-    );
-
   const handleReportStatusChange = (item: any, status: string) => {
-    if (!canManageDesignatedOfficeReport || isSavingReportStatuses) return;
+    if (!canManageDesignatedOfficeReport || reportSaveInFlight.current) return;
 
     const journalId = item.journal_id || item.id;
     if (!journalId) {
@@ -669,8 +664,6 @@ export const CustomQueryExport: React.FC = () => {
       return next;
     });
 
-    setRawData((current) => updateReportStatusRows(current, rowKey, status));
-    setFilteredResults((current) => updateReportStatusRows(current, rowKey, status));
   };
 
   const handleTogglePendingChange = (rowKey: string) => {
@@ -689,24 +682,12 @@ export const CustomQueryExport: React.FC = () => {
   };
 
   const handleDiscardPendingChanges = () => {
-    const originals = new Map(
-      Object.entries(pendingReportStatusChanges).map(([key, change]) => [key, change.previousStatus])
-    );
-    const restoreRows = (rows: any[]) =>
-      rows.map((row) => {
-        const rowKey = String(row.journal_id || row.id);
-        return originals.has(rowKey)
-          ? { ...row, designated_office_report_status: originals.get(rowKey) }
-          : row;
-      });
-
-    setRawData(restoreRows);
-    setFilteredResults(restoreRows);
     setPendingReportStatusChanges({});
     setIsReportStatusReviewOpen(false);
   };
 
   const handleSavePendingChanges = async () => {
+    if (reportSaveInFlight.current) return;
     const changes = Object.values(pendingReportStatusChanges);
     const selectedChanges = changes.filter((change) => change.selected);
     if (selectedChanges.length === 0) {
@@ -714,6 +695,7 @@ export const CustomQueryExport: React.FC = () => {
       return;
     }
 
+    reportSaveInFlight.current = true;
     setIsSavingReportStatuses(true);
     setUpdatingReportStatusIds(new Set(selectedChanges.map((change) => change.journalId)));
 
@@ -725,16 +707,18 @@ export const CustomQueryExport: React.FC = () => {
             {
               method: "PATCH",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ status: change.nextStatus }),
+              body: JSON.stringify({ status: change.nextStatus, expectedStatus: change.previousStatus }),
             }
           );
           const result = await response.json();
-          if (!response.ok) throw new Error(result.error || "상태 변경에 실패했습니다.");
-          return {
-            ...change,
-            success: true as const,
-            savedStatus: result.data?.designated_office_report_status || change.nextStatus,
-          };
+          if (!response.ok || result.success !== true) {
+            throw new Error(result.error || "상태 변경에 실패했습니다.");
+          }
+          if (String(result.data?.id) !== change.journalId ||
+              result.data?.designated_office_report_status !== change.nextStatus) {
+            throw new Error("저장 응답이 요청한 일지와 상태에 일치하지 않습니다. 다시 조회해 주세요.");
+          }
+          return { ...change, success: true as const };
         } catch (saveError) {
           return {
             ...change,
@@ -745,41 +729,22 @@ export const CustomQueryExport: React.FC = () => {
       })
     );
 
-    const successfulStatuses = new Map(
-      outcomes
-        .filter((outcome) => outcome.success)
-        .map((outcome) => [outcome.journalId, outcome.savedStatus])
-    );
-    const uncheckedOriginals = new Map(
-      changes
-        .filter((change) => !change.selected)
-        .map((change) => [change.journalId, change.previousStatus])
-    );
-    const applySavedRows = (rows: any[]) =>
-      rows.map((row) => {
-        const rowKey = String(row.journal_id || row.id);
-        if (successfulStatuses.has(rowKey)) {
-          return { ...row, designated_office_report_status: successfulStatuses.get(rowKey) };
-        }
-        if (uncheckedOriginals.has(rowKey)) {
-          return { ...row, designated_office_report_status: uncheckedOriginals.get(rowKey) };
-        }
-        return row;
-      });
+    const successfulStatuses = new Map(outcomes
+      .filter(outcome => outcome.success)
+      .map(outcome => [outcome.journalId, outcome.nextStatus]));
+    reportSaveRevision.current += 1;
+    setRawData(rows => rows.map(row => {
+      const status = successfulStatuses.get(String(row.journal_id || row.id));
+      return status ? { ...row, designated_office_report_status: status } : row;
+    }));
 
-    setRawData(applySavedRows);
-    setFilteredResults(applySavedRows);
-
-    const failedOutcomes = outcomes.filter((outcome) => !outcome.success);
-    setPendingReportStatusChanges(
-      Object.fromEntries(
-        failedOutcomes.map((outcome) => [
-          outcome.journalId,
-          { ...pendingReportStatusChanges[outcome.journalId], selected: true },
-        ])
-      )
-    );
+    const failedOutcomes = outcomes.filter(outcome => !outcome.success);
+    setPendingReportStatusChanges(Object.fromEntries(failedOutcomes.map(outcome => [
+      outcome.journalId,
+      { ...pendingReportStatusChanges[outcome.journalId], selected: true, error: outcome.error },
+    ])));
     setUpdatingReportStatusIds(new Set());
+    reportSaveInFlight.current = false;
     setIsSavingReportStatuses(false);
 
     if (failedOutcomes.length > 0) {
@@ -1341,7 +1306,7 @@ export const CustomQueryExport: React.FC = () => {
             <Button
               variant="primary"
               onClick={handleExportExcel}
-              disabled={displayedResults.length === 0}
+              disabled={loading || displayedResults.length === 0}
               className="shrink-0 bg-success-600 hover:bg-success-700 border-success-600 focus:ring-success-500 font-semibold gap-1.5 shadow-sm"
             >
               <span className="sm:hidden">엑셀 다운로드</span>
@@ -1497,6 +1462,7 @@ export const CustomQueryExport: React.FC = () => {
                   </span>
                   <span className="font-semibold text-text-900">
                     {change.previousStatus} → {change.nextStatus}
+                    {change.error && <span className="mt-1 block text-xs font-normal text-red-700">{change.error}</span>}
                   </span>
                 </label>
               ))}
