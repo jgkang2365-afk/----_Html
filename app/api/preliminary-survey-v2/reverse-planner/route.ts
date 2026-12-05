@@ -42,7 +42,9 @@ function targetAssignmentBaseline(target: PlanningSnapshot["targets"][number]) {
 
 function schemaMissing(error: any) {
   return ["42P01", "42703", "PGRST202", "PGRST205"].includes(String(error?.code ?? ""))
-    || /preliminary_survey_v2_fixed_assignments|public_sample_code|reverse_planner/i.test(String(error?.message ?? ""));
+    || (String(error?.code ?? "") === "42883"
+      && /apply_preliminary_survey_v2_reverse_planner|confirm_preliminary_survey_v2_fixed_assignment|release_preliminary_survey_v2_fixed_assignment/i
+        .test(String(error?.message ?? "")));
 }
 
 async function loadJournalRows(supabase: any, codes: string[]) {
@@ -441,6 +443,10 @@ function responseError(error: unknown) {
   const message = value instanceof Error ? value.message : String(value?.message ?? value);
   if (message === "UNAUTHORIZED") return NextResponse.json({ error: "로그인이 필요합니다." }, { status: 401 });
   if (message === "FORBIDDEN") return NextResponse.json({ error: "예비조사 담당자 또는 관리자만 사용할 수 있습니다." }, { status: 403 });
+  if (/PLANNER_MANAGER_REQUIRED|ADMIN_OVERRIDE_REQUIRED/.test(message)) return NextResponse.json({
+    error: "이 작업은 관리자 권한과 재로그인이 필요합니다. 저장하지 않았습니다.",
+    code: "ADMIN_PERMISSION_REQUIRED", appliedCount: 0,
+  }, { status: 403 });
   if (schemaMissing(value)) return NextResponse.json({ error: "역산 플래너 DB migration이 필요합니다.", code: "PLANNER_SCHEMA_REQUIRED" }, { status: 503 });
   if (/SOURCE_CHANGED/.test(message)) return NextResponse.json({ error: "원천이 변경되어 저장하지 않았습니다.",
     code: "SOURCE_CHANGED", appliedCount: 0 }, { status: 409 });
@@ -450,10 +456,55 @@ function responseError(error: unknown) {
   }, { status: 409 });
   if (/PUBLIC_SAMPLE_PREVIEW_MISMATCH/.test(message)) return NextResponse.json({ error: "공시료 Preview와 저장 결과가 달라 저장하지 않았습니다.",
     code: "PUBLIC_SAMPLE_PREVIEW_MISMATCH", appliedCount: 0 }, { status: 409 });
+  if (/PROTECTED_PUBLIC_SAMPLE_IMPACT|PROTECTED_STALE_MEASUREMENT_ASSIGNMENT/.test(message)) {
+    const code = /PROTECTED_STALE_MEASUREMENT_ASSIGNMENT/.test(message)
+      ? "PROTECTED_STALE_MEASUREMENT_ASSIGNMENT" : "PROTECTED_PUBLIC_SAMPLE_IMPACT";
+    let detail: Record<string, unknown> | null = null;
+    try {
+      const parsed = JSON.parse(String(value?.details ?? ""));
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) detail = parsed;
+    } catch { /* Database detail is optional. */ }
+    const businessCode = typeof detail?.businessCode === "string" && /^[A-Za-z0-9_-]{1,30}$/.test(detail.businessCode)
+      ? detail.businessCode : null;
+    const date = typeof detail?.measurementDate === "string" && DATE_ONLY.test(detail.measurementDate)
+      ? detail.measurementDate : null;
+    const evidence = [businessCode, date].filter(Boolean).join(" · ");
+    const prefix = evidence ? `${evidence}: ` : "";
+    const safeCode = (field: string) => typeof detail?.[field] === "string" && /^[A-Za-z0-9_-]{1,30}$/.test(detail[field])
+      ? detail[field] as string : null;
+    const safeUserId = (field: string) => Number.isInteger(detail?.[field]) && Number(detail?.[field]) > 0
+      ? Number(detail?.[field]) : null;
+    const beforeCode = safeCode("beforeCode");
+    const afterCode = safeCode("afterCode");
+    const beforeAssignee = safeUserId("beforeAssigneeUserId");
+    const afterAssignee = safeUserId("afterAssigneeUserId");
+    const changes = [beforeCode && afterCode ? `공시료 ${beforeCode} → ${afterCode}` : null,
+      beforeAssignee && afterAssignee ? `측정자 ID ${beforeAssignee} → ${afterAssignee}` : null]
+      .filter(Boolean).join(", ");
+    const changeEvidence = changes ? ` (${changes})` : "";
+    const errorText = code === "PROTECTED_STALE_MEASUREMENT_ASSIGNMENT"
+      ? `${prefix}보호된 이전 측정자 배정이 있어 저장하지 않았습니다${changeEvidence}. 해당 배정과 실제 측정일을 확인해 주세요.`
+      : `${prefix}보호된 측정 배정이 변경되어 저장하지 않았습니다${changeEvidence}. 영향 내역을 확인하고 Preview를 다시 실행해 주세요.`;
+    return NextResponse.json({ error: errorText, code, appliedCount: 0 }, { status: 409 });
+  }
   if (/INVALID_PRELIMINARY_ONLY_OVERRIDE|INVALID_PRELIMINARY_USER/.test(message)) return NextResponse.json({
     error: "관리자 수정 원천 또는 직원 정보가 유효하지 않아 저장하지 않았습니다.", code: "STRUCTURAL_ERROR", appliedCount: 0,
   }, { status: 409 });
-  return NextResponse.json({ error: message || "REVERSE_PLANNER_FAILED" }, { status: 500 });
+  if (/FIXED_ASSIGNEE_SOURCE_CHANGED|FIXED_ASSIGNEE_NOT_CONFIRMED/.test(message)) return NextResponse.json({
+    error: "측정자 확정 상태가 변경되었거나 확인되지 않아 저장하지 않았습니다. 현재 배정을 확인하고 Preview를 다시 실행해 주세요.",
+    code: "FIXED_ASSIGNEE_CONFLICT", appliedCount: 0,
+  }, { status: 409 });
+  if (/INVALID_PUBLIC_SAMPLE_ADMIN_EDIT|TRANSITION_BOUNDARY_REVIEW_REQUIRED|MANUAL_DECISION_NOT_APPLICABLE/.test(message)) return NextResponse.json({
+    error: "이 대상은 현재 관리자 수정 조건에 맞지 않아 저장하지 않았습니다. 확정 상태와 날짜를 확인해 주세요.",
+    code: "ADMIN_EDIT_NOT_APPLICABLE", appliedCount: 0,
+  }, { status: 409 });
+  if (/INVALID_REVERSE_PLANNER_PAYLOAD|INVALID_MUTATION_INTENT|INVALID_ASSIGNMENT_ORIGIN|TARGET_NOT_FOUND/.test(message)) return NextResponse.json({
+    error: "저장 요청의 대상 또는 배정 정보가 유효하지 않습니다. 다시 조회해 주세요.",
+    code: "STRUCTURAL_ERROR", appliedCount: 0,
+  }, { status: 409 });
+  console.error("Reverse planner request failed", value?.code ?? "UNKNOWN");
+  return NextResponse.json({ error: "저장 중 오류가 발생했습니다. 저장 여부를 확인한 뒤 관리자에게 문의해 주세요.",
+    code: "REVERSE_PLANNER_FAILED", appliedCount: 0 }, { status: 500 });
 }
 
 export async function GET(request: NextRequest) {

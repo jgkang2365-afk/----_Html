@@ -40,6 +40,7 @@ DECLARE
   stale_removed jsonb;
   protected_public_before jsonb;
   protected_public_after jsonb;
+  protected_violation jsonb;
 BEGIN
   SELECT role, (role = '관리자' OR is_preliminary_survey_manager IS TRUE)
   INTO actor_role, actor_manager
@@ -567,7 +568,11 @@ BEGIN
           OR EXISTS (SELECT 1 FROM public.preliminary_survey_v2_fixed_assignments fixed
             WHERE fixed.measurement_target_business_id = target_row.id
               AND fixed.measurement_date = stale_assignment.measurement_date) THEN
-          RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'PROTECTED_STALE_MEASUREMENT_ASSIGNMENT';
+          RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'PROTECTED_STALE_MEASUREMENT_ASSIGNMENT',
+            DETAIL = jsonb_build_object('businessCode', target_row.code,
+              'measurementDate', stale_assignment.measurement_date,
+              'beforeAssigneeUserId', stale_assignment.assignee_user_id,
+              'beforeCode', stale_assignment.public_sample_code)::text;
         END IF;
         IF NOT EXISTS (
           SELECT 1 FROM jsonb_array_elements(COALESCE(
@@ -688,7 +693,10 @@ BEGIN
           survey_code = EXCLUDED.survey_code,
           public_sample_code = EXCLUDED.public_sample_code,
           assignment_reason = EXCLUDED.assignment_reason,
-          updated_at = CURRENT_TIMESTAMP;
+          updated_at = CURRENT_TIMESTAMP
+        WHERE public.preliminary_survey_v2_measurement_assignments.assignee_user_id IS DISTINCT FROM EXCLUDED.assignee_user_id
+          OR public.preliminary_survey_v2_measurement_assignments.survey_code IS DISTINCT FROM EXCLUDED.survey_code
+          OR public.preliminary_survey_v2_measurement_assignments.public_sample_code IS DISTINCT FROM EXCLUDED.public_sample_code;
         affected_groups := affected_groups || jsonb_build_array(jsonb_build_object(
           'date', assignment_item->>'measurement_date',
           'userId', assignment_item->>'assignee_user_id'
@@ -772,8 +780,9 @@ BEGIN
   WHERE assignment.id = ranked.id
     AND assignment.public_sample_code IS DISTINCT FROM repeat(ranked.base_code, ranked.position::integer);
 
-  -- A protected assignment may share an affected group, but its entire persisted
-  -- record must remain byte-for-byte equivalent. Any real change rolls back all writes.
+  -- Automatic runs must preserve every protected row. An authenticated admin edit
+  -- may change only a row described exactly by its acknowledged impact payload;
+  -- the later source-version comparison validates the complete impact set again.
   SELECT COALESCE(jsonb_agg(jsonb_build_object(
     'id', assignment.id,
     'planId', assignment.plan_id,
@@ -787,8 +796,41 @@ BEGIN
   FROM public.preliminary_survey_v2_measurement_assignments assignment
   WHERE assignment.id IN (
     SELECT (item->>'id')::uuid FROM jsonb_array_elements(protected_public_before) item);
-  IF protected_public_after IS DISTINCT FROM protected_public_before THEN
-    RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'PROTECTED_PUBLIC_SAMPLE_IMPACT';
+  SELECT jsonb_build_object('businessCode', target.code,
+    'measurementDate', before_row.value->>'measurementDate',
+    'beforeAssigneeUserId', before_row.value->'assigneeUserId',
+    'afterAssigneeUserId', after_row.value->'assigneeUserId',
+    'beforeCode', COALESCE(before_row.value->'publicSampleCode', before_row.value->'surveyCode'),
+    'afterCode', after_row.value->'publicSampleCode')
+  INTO protected_violation
+  FROM jsonb_array_elements(protected_public_before) before_row(value)
+  LEFT JOIN jsonb_array_elements(protected_public_after) after_row(value)
+    ON after_row.value->>'id' = before_row.value->>'id'
+  JOIN public.preliminary_survey_v2_plans source_plan
+    ON source_plan.id = (before_row.value->>'planId')::uuid
+  JOIN public.measurement_target_business target
+    ON target.id = source_plan.measurement_target_business_id
+  WHERE before_row.value IS DISTINCT FROM after_row.value
+    AND NOT (p_override_reason IS NOT NULL
+      AND jsonb_array_length(p_plans) = 1
+      AND (p_plans->0)->>'preliminary_only' = 'true'
+      AND (p_plans->0)->>'measurement_edit' = 'true'
+      AND after_row.value IS NOT NULL
+      AND before_row.value->>'planId' = after_row.value->>'planId'
+      AND before_row.value->>'measurementDate' = after_row.value->>'measurementDate'
+      AND before_row.value->>'id' = after_row.value->>'id'
+      AND EXISTS (SELECT 1 FROM jsonb_array_elements((p_plans->0)->'public_code_impacts') impact(value)
+        WHERE (impact.value->>'targetId')::bigint = target.id
+          AND impact.value->>'measurementDate' = before_row.value->>'measurementDate'
+          AND impact.value->'beforeAssigneeUserId' = before_row.value->'assigneeUserId'
+          AND impact.value->'afterAssigneeUserId' = after_row.value->'assigneeUserId'
+          AND impact.value->>'beforeCode' = COALESCE(before_row.value->>'publicSampleCode', before_row.value->>'surveyCode')
+          AND impact.value->>'afterCode' = after_row.value->>'publicSampleCode'))
+  ORDER BY target.code, before_row.value->>'measurementDate'
+  LIMIT 1;
+  IF protected_violation IS NOT NULL THEN
+    RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'PROTECTED_PUBLIC_SAMPLE_IMPACT',
+      DETAIL = protected_violation::text;
   END IF;
 
   IF EXISTS (

@@ -107,6 +107,9 @@ test("일정 변경 전 assignment는 이전 기록으로 구분하고 현행 �
   }).length, 1);
   assert.equal(filterPersonAssignmentRows(before, {
     startDate: "2026-12-10", endDate: "2026-12-10", role: "measurement_assignee",
+  }).map((row) => row.scheduleState).join(), "pending");
+  assert.equal(filterPersonAssignmentRows(before, {
+    startDate: "2026-12-10", endDate: "2026-12-10", employeeId: 17,
   }).length, 0);
 
   const after = buildPersonAssignmentRows({ ...base, assignments: [
@@ -139,6 +142,9 @@ test("다일 현행 날짜는 각 날짜 assignment를 유지하고 빠진 날�
   assert.deepEqual(rows.find((row) => row.role === "preliminary_surveyor")?.measurementDates,
     ["2026-12-01", "2026-12-10"]);
   assert.equal(rows.find((row) => row.role === "preliminary_surveyor")?.scheduleState, "pending");
+  assert.deepEqual(rows.filter((row) => row.role === "measurement_assignee")
+    .map((row) => [row.measurementDates[0], row.scheduleState, row.employeeId]),
+  [["2026-12-01", "current", 17], ["2026-12-10", "pending", null]]);
 });
 
 test("같은 측정일의 고정 측정자가 바뀌면 기존 배정은 이전 기록이며 새 배정 전까지 미확정이다", () => {
@@ -154,6 +160,7 @@ test("같은 측정일의 고정 측정자가 바뀌면 기존 배정은 이전 
   const before = buildPersonAssignmentRows({ ...base, assignments: [old] });
   assert.equal(before.find((row) => row.role === "measurement_assignee")?.scheduleState, "historical");
   assert.equal(before.find((row) => row.role === "preliminary_surveyor")?.scheduleState, "pending");
+  assert.equal(before.find((row) => row.scheduleState === "pending" && row.role === "measurement_assignee")?.employeeId, 18);
   const after = buildPersonAssignmentRows({ ...base, assignments: [{ ...old, assignee_user_id: 18 }] });
   assert.equal(after.find((row) => row.role === "measurement_assignee")?.scheduleState, "current");
   assert.equal(after.find((row) => row.role === "preliminary_surveyor")?.scheduleState, "plan");

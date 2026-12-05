@@ -42,7 +42,7 @@ export interface PersonAssignmentUserSource {
 
 export interface PersonAssignmentRow {
   key: string;
-  employeeId: number;
+  employeeId: number | null;
   employeeName: string;
   role: PersonAssignmentRole;
   code: string;
@@ -145,7 +145,8 @@ export function buildPersonAssignmentRows(input: {
     const measurementDates = postSeptember
       ? actualDates
       : [...new Set(assignments.map((assignment) => assignment.measurement_date))];
-    const planState = postSeptember && actualDates.some((date) => !currentAssignmentDates.has(date))
+    const planState = postSeptember && actualDates.some((date) =>
+      date >= POST_SEPTEMBER_MEASUREMENT_START && !currentAssignmentDates.has(date))
       ? "pending" as const : "plan" as const;
     const common = {
       code: String(target.code ?? "").trim() || "-",
@@ -166,6 +167,22 @@ export function buildPersonAssignmentRows(input: {
           ? "historical" : "current",
         measurementDates: [assignment.measurement_date],
       });
+    }
+
+    if (postSeptember) {
+      for (const date of actualDates) {
+        if (date < POST_SEPTEMBER_MEASUREMENT_START || currentAssignmentDates.has(date)) continue;
+        const fixedAssignee = fixedByTargetDate.get(`${target.id}|${date}`) ?? null;
+        rows.push({
+          key: `measurement-pending:${plan.id}:${date}`,
+          employeeId: fixedAssignee,
+          employeeName: fixedAssignee === null ? "미배정" : userNameById.get(fixedAssignee) || "-",
+          role: "measurement_assignee",
+          ...common,
+          scheduleState: "pending",
+          measurementDates: [date],
+        });
+      }
     }
 
     for (const participantId of numericIds(plan.participant_user_ids)) {
