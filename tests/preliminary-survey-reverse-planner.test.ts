@@ -88,11 +88,44 @@ test("일정 이동은 유효한 기존 예비조사 값을 재검증해 유지�
     ...moved, existingPlan: { ...moved.existingPlan!, staleAssignments: [{ ...oldAssignment,
       updatedAt: "2026-12-02T00:00:00Z" }] },
   }] })));
+  const mixed = target({ ...moved, existingPlan: {
+    ...moved.existingPlan!, assignments: [{ measurementDate: "2026-12-10", assigneeUserId: 4,
+      surveyCode: "B", publicSampleCode: "B", updatedAt: "2026-12-01T00:00:00Z" }],
+  } });
+  const mixedResult = resultFor(fixture({ targets: [mixed] }), 485);
+  assert.equal(mixedResult.mutation, "REPLACE", "현행 날짜가 맞아도 stale 행은 저장에서 제거해야 한다");
+  assert.equal(mixedResult.candidate?.preliminaryDate, "2026-11-23");
   const differentAssignee = target({ ...moved, existingPlan: {
     ...moved.existingPlan!, staleAssignments: [{ ...oldAssignment, assigneeUserId: 2 }],
   } });
   assert.notEqual(resultFor(fixture({ targets: [differentAssignee] }), 485).candidate?.preliminaryDate,
     "2026-11-23");
+});
+
+test("다일 새 날짜만 추가되면 유효한 유선 예비조사일을 유지한다", () => {
+  const added = target({
+    id: 486, code: "H0486",
+    days: [
+      { date: "2026-12-10", collaboratorUserIds: [4], reportWriterUserId: 4 },
+      { date: "2026-12-14", collaboratorUserIds: [4], reportWriterUserId: 4 },
+    ],
+    fixedAssignments: ["2026-12-10", "2026-12-14"].map((date) => ({
+      targetId: 486, measurementDate: date, assigneeUserId: 4,
+      confirmedAt: "automatic-preview", updatedAt: "automatic-preview", origin: "automatic" as const,
+    })),
+    existingPlan: {
+      id: "plan-486", preliminaryDate: "2026-11-23", surveyMethod: "phone",
+      participantUserIds: [4], responsibleUserId: 4, reviewerUserId: null,
+      protected: false, updatedAt: "2026-12-01T00:00:00Z",
+      assignments: [{ measurementDate: "2026-12-10", assigneeUserId: 4,
+        surveyCode: "B", publicSampleCode: "B", updatedAt: "2026-12-01T00:00:00Z" }],
+    },
+  });
+  const result = resultFor(fixture({ targets: [added] }), 486);
+  assert.equal(result.decision, "AUTO_ASSIGNED");
+  assert.equal(result.mutation, "REPLACE");
+  assert.equal(result.candidate?.preliminaryDate, "2026-11-23");
+  assert.deepEqual(result.candidate?.reasons, ["REUSE_EXISTING_PRELIMINARY"]);
 });
 
 test("찐확정 공시료 관리자 수정은 이전·신규 그룹 영향을 계산하고 자동 후보를 fixed 원천으로 취급하지 않는다", () => {
