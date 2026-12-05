@@ -35,6 +35,8 @@ export interface ExistingPlannerPlan {
   id: string; preliminaryDate: string | null; surveyMethod: "field" | "phone"; participantUserIds: number[];
   responsibleUserId: number; reviewerUserId: number | null; protected: boolean; updatedAt: string;
   assignments: Array<{ measurementDate: string; assigneeUserId: number; surveyCode: string; publicSampleCode: string | null; updatedAt?: string }>;
+  /** Preserved source rows outside the target's current measurement dates. Never current occupancy. */
+  staleAssignments?: Array<{ id: string; measurementDate: string; assigneeUserId: number; surveyCode: string; publicSampleCode: string | null; updatedAt: string }>;
   warnings?: string[];
 }
 export interface PlannerTarget {

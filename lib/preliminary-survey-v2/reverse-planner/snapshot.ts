@@ -22,6 +22,7 @@ export function buildPlanningSnapshot(input: {
   fixedAssignments: any[];
   plans: any[];
   assignments: any[];
+  historicalAssignments?: any[];
   scheduleBlocks: any[];
   routeEvidence?: PlanningSnapshot["routeEvidence"];
   trueConfirmedTargetIds?: number[];
@@ -44,6 +45,11 @@ export function buildPlanningSnapshot(input: {
   for (const assignment of input.assignments) {
     const id = String(assignment.plan_id);
     assignmentsByPlan.set(id, [...(assignmentsByPlan.get(id) ?? []), assignment]);
+  }
+  const historicalByPlan = new Map<string, any[]>();
+  for (const assignment of input.historicalAssignments ?? []) {
+    const id = String(assignment.plan_id);
+    historicalByPlan.set(id, [...(historicalByPlan.get(id) ?? []), assignment]);
   }
   const fixedByTarget = new Map<number, any[]>();
   for (const fixed of input.fixedAssignments) {
@@ -117,6 +123,14 @@ export function buildPlanningSnapshot(input: {
         updatedAt: String(plan.updated_at),
         warnings: Array.isArray(plan.warnings) ? plan.warnings.map(String) : [],
         assignments: (assignmentsByPlan.get(String(plan.id)) ?? []).map((assignment) => ({
+          measurementDate: String(assignment.measurement_date),
+          assigneeUserId: Number(assignment.assignee_user_id),
+          surveyCode: String(assignment.survey_code),
+          publicSampleCode: assignment.public_sample_code == null ? null : String(assignment.public_sample_code),
+          updatedAt: String(assignment.updated_at),
+        })).sort((left, right) => left.measurementDate.localeCompare(right.measurementDate)),
+        staleAssignments: (historicalByPlan.get(String(plan.id)) ?? []).map((assignment) => ({
+          id: String(assignment.id),
           measurementDate: String(assignment.measurement_date),
           assigneeUserId: Number(assignment.assignee_user_id),
           surveyCode: String(assignment.survey_code),

@@ -116,7 +116,7 @@ async function loadSnapshot(supabase: any, measurementDate: string, mode: "displ
     codes.length ? loadJournalRows(supabase, codes) : Promise.resolve({ data: [], error: null }),
     mode === "calculation" && planningDates.length
       ? supabase.from("preliminary_survey_v2_measurement_assignments")
-        .select("plan_id, measurement_date, assignee_user_id, survey_code, public_sample_code, updated_at").in("measurement_date", planningDates)
+        .select("id, plan_id, measurement_date, assignee_user_id, survey_code, public_sample_code, updated_at").in("measurement_date", planningDates)
       : Promise.resolve({ data: [], error: null }),
   ]);
   const firstError = userError || fixedResult.error || rangePlanResult.error || planningPlanResult.error
@@ -152,7 +152,7 @@ async function loadSnapshot(supabase: any, measurementDate: string, mode: "displ
   const planIds = plans.map((plan: any) => String(plan.id));
   const { data: planAssignments, error: assignmentError } = planIds.length
     ? await supabase.from("preliminary_survey_v2_measurement_assignments")
-      .select("plan_id, measurement_date, assignee_user_id, survey_code, public_sample_code, updated_at").in("plan_id", planIds)
+      .select("id, plan_id, measurement_date, assignee_user_id, survey_code, public_sample_code, updated_at").in("plan_id", planIds)
     : { data: [], error: null };
   if (assignmentError) throw assignmentError;
   const assignments = [...new Map([...(planAssignments ?? []), ...(publicGroupResult.data ?? [])]
@@ -221,6 +221,7 @@ async function loadSnapshot(supabase: any, measurementDate: string, mode: "displ
     return currentMeasurementDates(target).includes(String(assignment.measurement_date));
   });
   const snapshot = buildPlanningSnapshot({
+      historicalAssignments: assignments.filter((assignment: any) => !currentAssignments.includes(assignment)),
       targets: snapshotTargets.map((target: any) => ({ ...target,
         latitude: coordinateByCode.get(String(target.code))?.latitude ?? target.latitude ?? null,
         longitude: coordinateByCode.get(String(target.code))?.longitude ?? target.longitude ?? null,

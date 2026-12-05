@@ -1,3 +1,5 @@
+import { currentAssignmentsForDisplay, currentMeasurementDates, POST_SEPTEMBER_MEASUREMENT_START } from "./current-measurement";
+
 export type PersonAssignmentRole = "measurement_assignee" | "preliminary_surveyor";
 
 export interface PersonAssignmentTargetSource {
@@ -5,6 +7,10 @@ export interface PersonAssignmentTargetSource {
   code: string | null;
   business_name: string | null;
   address: string | null;
+  measurement_date?: string | null;
+  daily_staff?: unknown;
+  measurer_id?: number | null;
+  collaborators?: unknown;
 }
 
 export interface PersonAssignmentPlanSource {
@@ -21,6 +27,12 @@ export interface MeasurementAssignmentSource {
   measurement_date: string;
   assignee_user_id: number;
   public_sample_code?: string | null;
+}
+
+export interface FixedMeasurementAssignmentSource {
+  measurement_target_business_id: number;
+  measurement_date: string;
+  assignee_user_id: number;
 }
 
 export interface PersonAssignmentUserSource {
@@ -40,6 +52,7 @@ export interface PersonAssignmentRow {
   measurementDates: string[];
   preliminaryDate: string | null;
   method: "field" | "phone" | null;
+  scheduleState: "current" | "historical" | "pending" | "plan";
 }
 
 export interface PersonAssignmentFilters {
@@ -94,11 +107,14 @@ export function buildPersonAssignmentRows(input: {
   targets: PersonAssignmentTargetSource[];
   plans: PersonAssignmentPlanSource[];
   assignments: MeasurementAssignmentSource[];
+  fixedAssignments?: FixedMeasurementAssignmentSource[];
   users: PersonAssignmentUserSource[];
 }): PersonAssignmentRow[] {
   const targetById = new Map(input.targets.map((target) => [Number(target.id), target]));
   const userNameById = new Map(input.users.map((user) => [Number(user.id), String(user.name ?? "").trim()]));
   const assignmentsByPlan = new Map<string, MeasurementAssignmentSource[]>();
+  const fixedByTargetDate = new Map((input.fixedAssignments ?? []).map((fixed) =>
+    [`${fixed.measurement_target_business_id}|${fixed.measurement_date}`, Number(fixed.assignee_user_id)]));
   for (const assignment of input.assignments) {
     const planId = String(assignment.plan_id);
     assignmentsByPlan.set(planId, [...(assignmentsByPlan.get(planId) ?? []), assignment]);
@@ -111,7 +127,26 @@ export function buildPersonAssignmentRows(input: {
     const location = parseStoredAddressAdministrativeUnits(target.address);
     const assignments = [...(assignmentsByPlan.get(String(plan.id)) ?? [])]
       .sort((left, right) => left.measurement_date.localeCompare(right.measurement_date));
-    const measurementDates = [...new Set(assignments.map((assignment) => assignment.measurement_date))];
+    const source = {
+      measurement_date: target.measurement_date ?? null,
+      daily_staff: target.daily_staff ?? null,
+      measurer_id: target.measurer_id ?? null,
+      collaborators: target.collaborators,
+    };
+    const actualDates = currentMeasurementDates(source);
+    const postSeptember = actualDates.some((date) => date >= POST_SEPTEMBER_MEASUREMENT_START);
+    const currentAssignments = postSeptember
+      ? currentAssignmentsForDisplay(source, assignments).filter((assignment) => {
+        const fixedAssignee = fixedByTargetDate.get(`${target.id}|${assignment.measurement_date}`);
+        return fixedAssignee == null || fixedAssignee === Number(assignment.assignee_user_id);
+      })
+      : assignments;
+    const currentAssignmentDates = new Set(currentAssignments.map((assignment) => assignment.measurement_date));
+    const measurementDates = postSeptember
+      ? actualDates
+      : [...new Set(assignments.map((assignment) => assignment.measurement_date))];
+    const planState = postSeptember && actualDates.some((date) => !currentAssignmentDates.has(date))
+      ? "pending" as const : "plan" as const;
     const common = {
       code: String(target.code ?? "").trim() || "-",
       businessName: String(target.business_name ?? "").trim() || "-",
@@ -127,6 +162,8 @@ export function buildPersonAssignmentRows(input: {
         employeeName: userNameById.get(Number(assignment.assignee_user_id)) || "-",
         role: "measurement_assignee",
         ...common,
+        scheduleState: postSeptember && !currentAssignments.includes(assignment)
+          ? "historical" : "current",
         measurementDates: [assignment.measurement_date],
       });
     }
@@ -138,6 +175,7 @@ export function buildPersonAssignmentRows(input: {
         employeeName: userNameById.get(participantId) || "-",
         role: "preliminary_surveyor",
         ...common,
+        scheduleState: planState,
         measurementDates,
       });
     }

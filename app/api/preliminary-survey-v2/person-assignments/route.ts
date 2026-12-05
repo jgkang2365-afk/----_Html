@@ -55,22 +55,30 @@ export async function GET(request: NextRequest) {
     if (missingPlanResult.error) throw missingPlanResult.error;
     const plans = [...(surveyPlanResult.data ?? []), ...(missingPlanResult.data ?? [])];
     const allPlanIds = plans.map((plan: any) => String(plan.id));
-    const [assignmentResult, targetResult] = await Promise.all([
+    const targetIds = [...new Set(plans.map((plan: any) => Number(plan.measurement_target_business_id)))];
+    const [assignmentResult, targetResult, fixedResult] = await Promise.all([
       allPlanIds.length
         ? supabase.from("preliminary_survey_v2_measurement_assignments")
           .select("plan_id, measurement_date, assignee_user_id, public_sample_code").in("plan_id", allPlanIds)
         : Promise.resolve({ data: [], error: null }),
       plans.length
-        ? supabase.from("measurement_target_business").select("id, code, business_name, address")
-          .in("id", [...new Set(plans.map((plan: any) => Number(plan.measurement_target_business_id)))])
+        ? supabase.from("measurement_target_business").select("id, code, business_name, address, measurement_date, daily_staff, measurer_id, collaborators")
+          .in("id", targetIds)
+        : Promise.resolve({ data: [], error: null }),
+      targetIds.length
+        ? supabase.from("preliminary_survey_v2_fixed_assignments")
+          .select("measurement_target_business_id, measurement_date, assignee_user_id").in("measurement_target_business_id", targetIds)
         : Promise.resolve({ data: [], error: null }),
     ]);
-    if (assignmentResult.error || targetResult.error) throw assignmentResult.error || targetResult.error;
+    if (assignmentResult.error || targetResult.error || fixedResult.error) {
+      throw assignmentResult.error || targetResult.error || fixedResult.error;
+    }
 
     const rows = filterPersonAssignmentRows(buildPersonAssignmentRows({
       targets: (targetResult.data ?? []) as any,
       plans: plans as any,
       assignments: (assignmentResult.data ?? []) as any,
+      fixedAssignments: (fixedResult.data ?? []) as any,
       users: (userResult.data ?? []) as any,
     }), { startDate, endDate, employeeId, role, search });
     return NextResponse.json({

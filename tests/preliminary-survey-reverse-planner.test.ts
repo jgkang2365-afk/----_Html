@@ -4,6 +4,7 @@ import test from "node:test";
 import { buildPlanningSnapshot } from "../lib/preliminary-survey-v2/reverse-planner/snapshot";
 import { adminOverrideSourceChanged, isAdminExplicitOverridePlan } from "../lib/preliminary-survey-v2/reverse-planner/admin-override-protection";
 import { candidateDates } from "../lib/preliminary-survey-v2/reverse-planner/candidate-dates";
+import { sourceFingerprint } from "../lib/preliminary-survey-v2/reverse-planner/fingerprint";
 import { workingDaysBefore } from "../lib/preliminary-survey-v2/calendar";
 import {
   resolveAutomaticMeasurementAssignments,
@@ -60,6 +61,39 @@ function fixture(overrides: Partial<PlanningSnapshot> = {}): PlanningSnapshot {
 
 const resultFor = (snapshot: PlanningSnapshot, targetId = 10) =>
   planPreliminarySurveyGivenFixedAssignments(snapshot).results.find((result) => result.targetId === targetId)!;
+
+test("일정 이동은 유효한 기존 예비조사 값을 재검증해 유지하고 stale assignment를 fingerprint에 포함한다", () => {
+  const oldAssignment = { id: "old-485", measurementDate: "2026-12-01", assigneeUserId: 4,
+    surveyCode: "B", publicSampleCode: "BB", updatedAt: "2026-12-01T00:00:00Z" };
+  const moved = target({
+    id: 485, code: "H0485",
+    days: [{ date: "2026-12-10", collaboratorUserIds: [4], reportWriterUserId: 4 }],
+    fixedAssignments: [{ targetId: 485, measurementDate: "2026-12-10", assigneeUserId: 4,
+      confirmedAt: "automatic-preview", updatedAt: "automatic-preview", origin: "automatic" }],
+    existingPlan: {
+      id: "plan-485", preliminaryDate: "2026-11-23", surveyMethod: "phone",
+      participantUserIds: [4], responsibleUserId: 4, reviewerUserId: null,
+      protected: false, updatedAt: "2026-12-01T00:00:00Z", assignments: [],
+      staleAssignments: [oldAssignment],
+    },
+  });
+  const snapshot = fixture({ targets: [moved] });
+  const result = resultFor(snapshot, 485);
+  assert.equal(result.decision, "AUTO_ASSIGNED");
+  assert.equal(result.mutation, "REPLACE");
+  assert.equal(result.candidate?.preliminaryDate, "2026-11-23");
+  assert.deepEqual(result.candidate?.participantUserIds, [4]);
+  assert.deepEqual(result.candidate?.reasons, ["REUSE_EXISTING_PRELIMINARY"]);
+  assert.notEqual(sourceFingerprint(snapshot), sourceFingerprint(fixture({ targets: [{
+    ...moved, existingPlan: { ...moved.existingPlan!, staleAssignments: [{ ...oldAssignment,
+      updatedAt: "2026-12-02T00:00:00Z" }] },
+  }] })));
+  const differentAssignee = target({ ...moved, existingPlan: {
+    ...moved.existingPlan!, staleAssignments: [{ ...oldAssignment, assigneeUserId: 2 }],
+  } });
+  assert.notEqual(resultFor(fixture({ targets: [differentAssignee] }), 485).candidate?.preliminaryDate,
+    "2026-11-23");
+});
 
 test("찐확정 공시료 관리자 수정은 이전·신규 그룹 영향을 계산하고 자동 후보를 fixed 원천으로 취급하지 않는다", () => {
   const date = "2026-09-21";

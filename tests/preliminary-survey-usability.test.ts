@@ -85,6 +85,80 @@ test("개인별 배정은 V2 source를 역할별 행으로 펼치고 복수 조�
   }).map((row) => row.employeeName), ["박조사"]);
 });
 
+test("일정 변경 전 assignment는 이전 기록으로 구분하고 현행 미배정을 확정으로 표시하지 않는다", () => {
+  const base = {
+    targets: [{
+      id: 10, code: "H0485", business_name: "일정 변경 사업장", address: "충청남도 아산시 배방읍 희망로 1",
+      measurement_date: "2026-12-10", daily_staff: null,
+    }],
+    plans: [{
+      id: "p1", measurement_target_business_id: 10, recommended_date: "2026-11-23",
+      participant_user_ids: [17], survey_method: "phone" as const,
+    }],
+    users: [{ id: 17, name: "한기문" }],
+  };
+  const old = { plan_id: "p1", measurement_date: "2026-12-01", assignee_user_id: 17, public_sample_code: "BB" };
+  const before = buildPersonAssignmentRows({ ...base, assignments: [old] });
+  assert.equal(before.find((row) => row.role === "measurement_assignee")?.scheduleState, "historical");
+  assert.deepEqual(before.find((row) => row.role === "preliminary_surveyor")?.measurementDates, ["2026-12-10"]);
+  assert.equal(before.find((row) => row.role === "preliminary_surveyor")?.scheduleState, "pending");
+  assert.equal(filterPersonAssignmentRows(before, {
+    startDate: "2026-12-01", endDate: "2026-12-01", role: "measurement_assignee",
+  }).length, 1);
+  assert.equal(filterPersonAssignmentRows(before, {
+    startDate: "2026-12-10", endDate: "2026-12-10", role: "measurement_assignee",
+  }).length, 0);
+
+  const after = buildPersonAssignmentRows({ ...base, assignments: [
+    old, { ...old, measurement_date: "2026-12-10", public_sample_code: "B" },
+  ] });
+  assert.deepEqual(after.filter((row) => row.role === "measurement_assignee")
+    .map((row) => [row.measurementDates[0], row.scheduleState]),
+  [["2026-12-01", "historical"], ["2026-12-10", "current"]]);
+  assert.equal(after.find((row) => row.role === "preliminary_surveyor")?.scheduleState, "plan");
+});
+
+test("다일 현행 날짜는 각 날짜 assignment를 유지하고 빠진 날짜를 미확정으로 표시한다", () => {
+  const base = {
+    targets: [{
+      id: 11, code: "H0508", business_name: "다일 사업장", address: null,
+      measurement_date: "2026-12-01", daily_staff: [
+        { date: "2026-12-01", measurer_id: 17, collaborators: [] },
+        { date: "2026-12-10", measurer_id: 18, collaborators: [] },
+      ],
+    }],
+    plans: [{
+      id: "p2", measurement_target_business_id: 11, recommended_date: "2026-11-23",
+      participant_user_ids: [17], survey_method: "phone" as const,
+    }],
+    users: [{ id: 17, name: "한기문" }, { id: 18, name: "측정자" }],
+  };
+  const assignment = { plan_id: "p2", measurement_date: "2026-12-01", assignee_user_id: 17, public_sample_code: "B" };
+  const rows = buildPersonAssignmentRows({ ...base, assignments: [assignment] });
+  assert.equal(rows.find((row) => row.role === "measurement_assignee")?.scheduleState, "current");
+  assert.deepEqual(rows.find((row) => row.role === "preliminary_surveyor")?.measurementDates,
+    ["2026-12-01", "2026-12-10"]);
+  assert.equal(rows.find((row) => row.role === "preliminary_surveyor")?.scheduleState, "pending");
+});
+
+test("같은 측정일의 고정 측정자가 바뀌면 기존 배정은 이전 기록이며 새 배정 전까지 미확정이다", () => {
+  const base = {
+    targets: [{ id: 12, code: "H0512", business_name: "담당 변경", address: null,
+      measurement_date: "2026-12-10", daily_staff: null }],
+    plans: [{ id: "p3", measurement_target_business_id: 12, recommended_date: "2026-11-23",
+      participant_user_ids: [17], survey_method: "phone" as const }],
+    users: [{ id: 17, name: "이전 담당자" }, { id: 18, name: "새 담당자" }],
+    fixedAssignments: [{ measurement_target_business_id: 12, measurement_date: "2026-12-10", assignee_user_id: 18 }],
+  };
+  const old = { plan_id: "p3", measurement_date: "2026-12-10", assignee_user_id: 17, public_sample_code: "B" };
+  const before = buildPersonAssignmentRows({ ...base, assignments: [old] });
+  assert.equal(before.find((row) => row.role === "measurement_assignee")?.scheduleState, "historical");
+  assert.equal(before.find((row) => row.role === "preliminary_surveyor")?.scheduleState, "pending");
+  const after = buildPersonAssignmentRows({ ...base, assignments: [{ ...old, assignee_user_id: 18 }] });
+  assert.equal(after.find((row) => row.role === "measurement_assignee")?.scheduleState, "current");
+  assert.equal(after.find((row) => row.role === "preliminary_surveyor")?.scheduleState, "plan");
+});
+
 test("주소 표시 파서는 저장 주소만 사용하고 불명확한 읍면동은 대시를 반환한다", () => {
   assert.deepEqual(parseStoredAddressAdministrativeUnits("서울특별시 강남구 역삼동 테헤란로 1"), {
     sigungu: "강남구", eupMyeonDong: "역삼동",

@@ -246,7 +246,17 @@ function existingAssignmentsCompatible(target: PlannerTarget, plan: ExistingPlan
 
 function existingCandidate(snapshot: PlanningSnapshot, target: PlannerTarget, allowMissingRouteEvidence = false): PlannerCandidate | null {
   const plan = target.existingPlan;
-  if (!plan?.preliminaryDate || !existingAssignmentsCompatible(target, plan)) return null;
+  if (!plan?.preliminaryDate) return null;
+  const assignmentsCurrent = existingAssignmentsCompatible(target, plan);
+  const historical = plan.staleAssignments ?? [];
+  const oldAssignees = new Set([...plan.assignments, ...historical].map((item) => item.assigneeUserId));
+  const newAssignees = new Set(target.fixedAssignments.map((item) => item.assigneeUserId));
+  const rescheduledWithSameAssignees = historical.length > 0
+    && target.fixedAssignments.length === target.days.length
+    && oldAssignees.size === newAssignees.size
+    && [...oldAssignees].every((id) => newAssignees.has(id))
+    && plan.participantUserIds.some((id) => newAssignees.has(id));
+  if (!assignmentsCurrent && !rescheduledWithSameAssignees) return null;
   const userById = new Map(snapshot.users.map((user) => [user.id, user]));
   const participants = plan.participantUserIds.map((id) => userById.get(id)).filter((user): user is PlannerUser => Boolean(user));
   const experienced = participants.filter((user) => user.experienced);
@@ -262,7 +272,7 @@ function existingCandidate(snapshot: PlanningSnapshot, target: PlannerTarget, al
     writerUserId: writer.id,
     objective: candidateObjective(snapshot, target, participants, userById.get(plan.responsibleUserId) ?? writer,
       plan.reviewerUserId == null ? null : userById.get(plan.reviewerUserId) ?? null, plan.preliminaryDate, 0),
-    reasons: ["KEEP_EXISTING"],
+    reasons: [assignmentsCurrent ? "KEEP_EXISTING" : "REUSE_EXISTING_PRELIMINARY"],
   };
   return validateCandidateHardRules(snapshot, target, candidate, allowMissingRouteEvidence).length === 0 ? candidate : null;
 }

@@ -87,7 +87,10 @@ export function PreliminarySurveyPersonAssignments() {
             <td className="px-2 py-2">{row.role === "measurement_assignee" ? "측정 담당자" : "예비조사자"}</td>
             <td className="px-2 py-2"><div className="font-medium text-text-900">{row.code}</div><div className="truncate" title={row.businessName}>{row.businessName}</div></td>
             <td className="truncate px-2 py-2" title={row.sigungu}>{row.sigungu}</td><td className="truncate px-2 py-2" title={row.eupMyeonDong}>{row.eupMyeonDong}</td>
-            <td className="truncate px-2 py-2" title={row.measurementDates.join(" · ")}>{row.measurementDates.join(" · ") || "-"}</td><td className="px-2 py-2">{row.preliminaryDate || "-"}</td>
+            <td className="px-2 py-2"><div className="truncate" title={row.measurementDates.join(" · ")}>{row.measurementDates.join(" · ") || "-"}</div>
+              {row.scheduleState === "historical" && <div className="text-xs text-amber-700">이전 일정 기록</div>}
+              {row.scheduleState === "pending" && <div className="text-xs text-amber-700">현행 일정 · 배정 미확정</div>}
+            </td><td className="px-2 py-2">{row.preliminaryDate || "-"}</td>
             <td className="px-2 py-2">{row.method === "field" ? "방문" : row.method === "phone" ? "유선" : "-"}</td>
           </tr>)}</tbody>
         </table>
