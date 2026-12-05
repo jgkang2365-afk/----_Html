@@ -8,6 +8,7 @@ import {
 } from "@/lib/preliminary-survey-v2/person-assignment-view";
 
 export const dynamic = "force-dynamic";
+const PLAN_BATCH_SIZE = 100; // Keep UUID IN filters below the local gateway URL limit.
 
 function isDateOnly(value: string): boolean {
   return /^\d{4}-\d{2}-\d{2}$/.test(value);
@@ -35,7 +36,7 @@ export async function GET(request: NextRequest) {
     let afterId: string | null = null;
     while (true) {
       const candidates: { data: Array<{ plan_id: string }> | null; error: Error | null } = await supabase.rpc("preliminary_survey_v2_person_candidate_plan_ids", {
-        p_start_date: startDate, p_end_date: endDate, p_after_id: afterId, p_limit: 500,
+        p_start_date: startDate, p_end_date: endDate, p_after_id: afterId, p_limit: PLAN_BATCH_SIZE,
       });
       if (candidates.error) throw candidates.error;
       const planIds: string[] = (candidates.data ?? []).map((item) => String(item.plan_id));
@@ -66,7 +67,7 @@ export async function GET(request: NextRequest) {
         users: (userResult.data ?? []) as any,
       })) rowsByKey.set(row.key, row);
       afterId = planIds[planIds.length - 1];
-      if (planIds.length < 500) break;
+      if (planIds.length < PLAN_BATCH_SIZE) break;
     }
     const rows = filterPersonAssignmentRows([...rowsByKey.values()],
       { startDate, endDate, employeeId, role, search });

@@ -478,8 +478,9 @@ function responseError(error: unknown) {
     const afterCode = safeCode("afterCode");
     const beforeAssignee = safeUserId("beforeAssigneeUserId");
     const afterAssignee = safeUserId("afterAssigneeUserId");
-    const changes = [beforeCode && afterCode ? `공시료 ${beforeCode} → ${afterCode}` : null,
-      beforeAssignee && afterAssignee ? `측정자 ID ${beforeAssignee} → ${afterAssignee}` : null]
+    const changes = [beforeCode && afterCode && beforeCode !== afterCode ? `공시료 ${beforeCode} → ${afterCode}` : null,
+      beforeAssignee && afterAssignee && beforeAssignee !== afterAssignee
+        ? `측정자 ID ${beforeAssignee} → ${afterAssignee}` : null]
       .filter(Boolean).join(", ");
     const changeEvidence = changes ? ` (${changes})` : "";
     const errorText = code === "PROTECTED_STALE_MEASUREMENT_ASSIGNMENT"
