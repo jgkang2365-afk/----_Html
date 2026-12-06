@@ -55,13 +55,20 @@ test("journal confirmation lookup pages beyond 1000 rows and matches all seven c
       let selectedCodes: string[] = [];
       let selectedYears: number[] = [];
       return {
-        select() { return this; },
-        in(column: string, values: string[] | number[]) {
-          if (column === "code") selectedCodes = values as string[];
-          if (column === "measurement_year") selectedYears = values as number[];
+        select(columns: string) {
+          assert.deepEqual(columns.split(",").map((column) => column.trim()).sort(),
+            ["code", "id", "measurement_period", "measurement_year"]);
           return this;
         },
-        order() { return this; },
+        in(column: string, values: string[] | number[]) {
+          if (column === "code") selectedCodes = values as string[];
+          else {
+            assert.equal(column, "measurement_year");
+            selectedYears = values as number[];
+          }
+          return this;
+        },
+        order(column: string) { assert.equal(column, "id"); return this; },
         async range(start: number, end: number) {
           pages.push(start);
           return { data: rows.filter((row) =>
@@ -74,10 +81,14 @@ test("journal confirmation lookup pages beyond 1000 rows and matches all seven c
   const keys = await loadJournalConfirmationKeys(supabase, ["H0000", ...codes], [2026]);
   assert.deepEqual(pages, [0, 1000]);
   for (const code of codes) {
-    assert.equal(keys.has(journalConfirmationKey(code, 2026, "하반기")), true);
-    assert.equal(storedPlanWorkbenchState({ trueConfirmed: true, stale: false, hasPlan: true,
+    // The fixture rows have no sequence number. Row existence is enough.
+    const trueConfirmed = keys.has(journalConfirmationKey(code, "2026", "하반기"));
+    assert.equal(trueConfirmed, true);
+    assert.equal(storedPlanWorkbenchState({ trueConfirmed, stale: false, hasPlan: true,
       planOrigin: "automatic", planStatus: "recommended", preliminaryScheduleBlocked: false,
       measurementScheduleBlocked: false, measurementRoleScheduleBlocked: false }).status, "true_confirmed");
   }
   assert.equal(keys.has(journalConfirmationKey("H0242", 2025, "하반기")), false);
+  assert.equal(keys.has(journalConfirmationKey("H0242", 2026, "상반기")), false);
+  assert.equal(keys.has(journalConfirmationKey("H9999", 2026, "하반기")), false);
 });

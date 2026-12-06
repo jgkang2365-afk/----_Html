@@ -36,3 +36,27 @@ Scope: existing `codex/prelim-reschedule-integrity-20261205` worktree only. The 
 - The 501-row test verifies the page boundary, uniqueness and API result, but does not represent production-scale performance. The new indexes have not been deployed to production.
 
 The isolated local DB function was applied with `psql` for verification; this does not mark a migration as deployed. `npx supabase stop --workdir .supabase-local` stopped only the named local project with backup retained. Migrations must still be applied normally in any future environment.
+
+## 2026-12-06 regression contract closeout
+
+Compared with approved HEAD `ad5623fe37ddc0b457e631bc5cea8595595d8afb`. Application code, migrations, and the timed reverse-planner test are unchanged. The Docker, browser, and production SELECT evidence above was reused.
+
+| Prior failure | Current check |
+| --- | --- |
+| Multiday list expected the old plain-text measurer renderer | The actual React list renders one business row with date-specific public sample assignee/code, participants, and report writer. The DOM test verifies all three dates and the second-date-only filter, including an unassigned day. |
+| Policy UI: menu order, OFF/ON panel, and year selector | The three retired UI checks are consolidated into one test for the standalone admin quota menu/page and absence of retired controls. The existing quota load/save test remains. The policy route test now exercises 401/403, invalid or missing activation fields returning 400 before DB access, a valid leap date, and switching OFF. |
+| Workbench expected a direct journal-table reference | Workbench uses the shared journal key loader for confirmed status and excludes matching rows from automatic selection. The loader fixture crosses 1,000 rows and verifies code/year/period matching, no sequence-number dependency, and negative cases. |
+| Legacy group endpoints incorrectly expected the active PAUSE branch | Direct handler tests cover login and role checks, group GET/POST returning 410 under either policy setting with zero DB calls, and recommend returning PAUSE (403) when OFF or legacy persistence disabled (410) when ON. |
+| 13-target batch hit its 2,000 ms wall-clock deadline under parallel-suite load | Node runs one test file at a time to remove competition from other suite files. The unchanged case passed at 533.8805 ms in the full run with 12 assignments and only the final target requiring review. The 9-target timed case also passed at 406.8245 ms. The MASTER's earlier five paired runs passed 5/5 on both revisions (median 713.60 vs 732.51 ms). |
+
+PowerShell, Node v22.18.0, from the approved worktree:
+
+```powershell
+& .\node_modules\.bin\tsx.cmd --test --test-concurrency=1 tests/preliminary-survey-list-multiday.test.ts tests/preliminary-survey-policy-ui.test.ts tests/preliminary-survey-role-separation.test.ts tests/preliminary-survey-postsep-current-measurement.test.ts tests/preliminary-survey-target-save-decoupling.test.ts tests/preliminary-survey-v2-automation-pause.test.ts
+$prelimTests = @(rg --files tests -g 'preliminary-survey*.test.ts' | Sort-Object)
+& .\node_modules\.bin\tsx.cmd --test --test-concurrency=1 --test-reporter=spec @prelimTests
+& .\node_modules\.bin\tsc.cmd --noEmit --incremental false
+git diff --check
+```
+
+The first focused run was 66/67 because an added source matcher was too specific. The corrected test exercised the DOM and the final focused run was 67/67. The full run executed all 42 files and passed **615/615** (zero failures or skips, 97.05 s). The reduction from 617 is entirely the three retired policy UI checks consolidated into one. The suite's serial setting controls test contention. Production-scale performance remains outside this test.

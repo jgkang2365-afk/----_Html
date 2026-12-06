@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
+import { NextRequest } from "next/server";
+import type { SessionData } from "../lib/auth/session";
+import { stubModule } from "./preliminary-survey-test-stubs";
 
 const root = process.cwd();
 const read = (file: string) => readFileSync(path.join(root, file), "utf8");
@@ -148,13 +151,66 @@ test("V2 서비스 함수는 삭제되지 않는다 (추후 예비조사 영역 
   assert.match(service, /export async function recommendAndPersistV2/);
 });
 
-test("V2 전용 API와 PAUSE 게이트는 유지된다", () => {
-  const recommend = read("app/api/preliminary-survey-v2/recommend/route.ts");
-  const groupRecommend = read("app/api/preliminary-survey-v2/group-recommend/route.ts");
-  const groupConfirm = read("app/api/preliminary-survey-v2/group-confirm/route.ts");
-  assert.match(recommend, /isPreliminarySurveyV2AutomationEnabled/);
-  assert.match(groupRecommend, /isPreliminarySurveyV2AutomationEnabled/);
-  assert.match(groupConfirm, /isPreliminarySurveyV2AutomationEnabled/);
+test("V2 recommend는 PAUSE를 적용하고 구형 묶음 API는 권한 검사 뒤 데이터 접근 없이 410을 반환한다", async (t) => {
+  let session: SessionData | null = null;
+  let policyEnabled = false;
+  let dbCalls = 0;
+  t.after(stubModule("../lib/auth/session", { getSession: async () => session }));
+  t.after(stubModule("../lib/supabase/server", {
+    async createClient() {
+      dbCalls++;
+      return {
+        from(table: string) {
+          assert.equal(table, "preliminary_survey_policy_settings");
+          return {
+            select() { return this; },
+            eq() { return this; },
+            async maybeSingle() { return { data: { enabled: policyEnabled }, error: null }; },
+          };
+        },
+      };
+    },
+  }));
+  const { POST: recommend } = require("../app/api/preliminary-survey-v2/recommend/route") as
+    typeof import("../app/api/preliminary-survey-v2/recommend/route");
+  const { GET: groupRecommend } = require("../app/api/preliminary-survey-v2/group-recommend/route") as
+    typeof import("../app/api/preliminary-survey-v2/group-recommend/route");
+  const { POST: groupConfirm } = require("../app/api/preliminary-survey-v2/group-confirm/route") as
+    typeof import("../app/api/preliminary-survey-v2/group-confirm/route");
+  const request = new NextRequest("http://localhost/api/preliminary-survey-v2/recommend", { method: "POST" });
+
+  assert.equal((await recommend(request)).status, 401);
+  assert.equal((await groupRecommend()).status, 401);
+  assert.equal((await groupConfirm()).status, 401);
+  session = { userId: 8, name: "일반 사용자", role: "사용자" };
+  assert.equal((await recommend(request)).status, 403);
+  assert.equal((await groupRecommend()).status, 410); // Ordinary users have survey:read.
+  assert.equal((await groupConfirm()).status, 403);
+  session = { userId: 9, name: "테스트 관리자", role: "관리자" };
+  for (const enabled of [false, true]) {
+    policyEnabled = enabled;
+    const disabledRead = await groupRecommend();
+    assert.equal(disabledRead.status, 410);
+    const result = await disabledRead.json();
+    assert.equal(result.code, "LEGACY_WORKBENCH_DISABLED");
+    assert.equal(result.enabled, false);
+    assert.deepEqual(result.groups, []);
+    assert.deepEqual(result.blocked, []);
+    assert.equal(result.targetCount, 0);
+    const disabledWrite = await groupConfirm();
+    assert.equal(disabledWrite.status, 410);
+    assert.equal((await disabledWrite.json()).error, "LEGACY_WORKBENCH_DISABLED");
+  }
+  assert.equal(dbCalls, 0);
+  policyEnabled = false;
+  const paused = await recommend(request);
+  assert.equal(paused.status, 403);
+  assert.equal((await paused.json()).error, "PRELIMINARY_SURVEY_AUTOMATION_DISABLED");
+  policyEnabled = true;
+  const disabledPersist = await recommend(request);
+  assert.equal(disabledPersist.status, 410);
+  assert.equal((await disabledPersist.json()).error, "V2_LEGACY_PERSIST_DISABLED_USE_WORKBENCH");
+  assert.equal(dbCalls, 2);
 });
 
 // ===== V2 정책 OFF 게이트 유지 =====

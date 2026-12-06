@@ -192,8 +192,12 @@ test("보고서 담당자를 실제 측정 참가자 또는 측정자 공시료�
 });
 
 test("measurement_journal row 존재 기준 찐확정과 자동화 PAUSE를 유지한다", () => {
+  // The shared loader's row-existence and paging contract is exercised in postsep-current-measurement.
+  assert.match(workbench, /loadJournalConfirmationKeys\(supabase, codes, \[year\]\)/);
+  assert.match(workbench, /const trueConfirmed = confirmedKeys\.has\(journalKey\(target\.code, target\.year, target\.period\)\)/);
+  assert.match(workbench, /locked: trueConfirmed/);
+  assert.match(workbench, /if \(confirmedKeys\.has\(journalKey\(row\.code, row\.year, row\.period\)\)\) return false/);
   assert.doesNotMatch(workbench, /sequence_number/);
-  assert.match(workbench, /measurement_journal/);
   assert.match(policy, /기존 V2 일반 자동추천.*OFF/);
 });
 

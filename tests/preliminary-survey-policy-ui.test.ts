@@ -1,64 +1,81 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { NextRequest } from "next/server";
+import type { SessionData } from "../lib/auth/session";
+import { stubModule } from "./preliminary-survey-test-stubs";
 
 const read = (path: string) => readFileSync(path, "utf8");
 
-test("정책 / 지정한계 메뉴는 정책을 먼저 노출한다", () => {
+test("PC·모바일 관리 메뉴와 관리 페이지에는 지정한계만 있고 폐기된 정책 UI는 없다", () => {
   const quotaPage = read("app/admin/quotas/page.tsx");
-  const sidebar = read("components/layout/Sidebar.tsx");
-  const header = read("components/layout/Header.tsx");
-
-  assert.match(sidebar, /label: "정책 \/ 지정한계"/);
-  assert.match(header, /label: "정책 \/ 지정한계"/);
-  const policyTab = quotaPage.indexOf('setActiveTab("policy")');
-  const quotaTab = quotaPage.indexOf('setActiveTab("quota")');
-  assert.ok(policyTab >= 0);
-  assert.ok(quotaTab >= 0);
-  assert.ok(policyTab < quotaTab);
-  assert.match(quotaPage.slice(policyTab, quotaTab), />\s*정책\s*</);
-  assert.match(quotaPage.slice(quotaTab), />\s*지정한계\s*</);
-  assert.match(quotaPage, /useState<"policy" \| "quota">\("policy"\)/);
+  for (const file of ["components/layout/Sidebar.tsx", "components/layout/Header.tsx"]) {
+    const menu = read(file);
+    assert.match(menu, /href: "\/admin\/quotas", label: "지정한계", [^}\n]*adminOnly: true/);
+    assert.doesNotMatch(menu, /label: "[^"\n]*정책[^"\n]*"|preliminary-survey-policy/);
+  }
+  assert.match(quotaPage, /<h1[^>]*>지정한계<\/h1>/);
+  assert.doesNotMatch(quotaPage, /PreliminarySurveyPolicyPanel|preliminary-survey-policy|>\s*정책\s*</);
 });
 
-test("정책 화면은 OFF 설명과 ON 시작값 검증을 제공한다", () => {
-  const panel = read("components/admin/PreliminarySurveyPolicyPanel.tsx");
+test("정책 API는 관리자만 접근하고 ON 시작값 누락과 잘못된 날짜를 DB 접근 전에 거부한다", async (t) => {
+  let session: SessionData | null = null;
+  let dbCalls = 0;
+  let saved: Record<string, unknown> | undefined;
+  t.after(stubModule("../lib/auth/session", { getSession: async () => session }));
+  t.after(stubModule("../lib/supabase/server", {
+    async createClient() {
+      dbCalls++;
+      return {
+        from(table: string) {
+          assert.equal(table, "preliminary_survey_policy_settings");
+          return {
+            update(value: Record<string, unknown>) { saved = value; return this; },
+            eq(column: string, key: string) {
+              assert.equal(column, "policy_key");
+              assert.equal(key, "process_changed_preliminary_survey");
+              return this;
+            },
+            select() { return this; },
+            async single() { return { data: saved ?? { enabled: false }, error: null }; },
+          };
+        },
+      };
+    },
+  }));
+  const { GET, PATCH } = require("../app/api/admin/preliminary-survey-policy/route") as
+    typeof import("../app/api/admin/preliminary-survey-policy/route");
+  const patch = (body: object) => PATCH(new NextRequest("http://localhost/api/admin/preliminary-survey-policy", {
+    method: "PATCH", body: JSON.stringify(body),
+  }));
+  assert.equal((await GET()).status, 401);
+  assert.equal((await patch({ enabled: false })).status, 401);
+  session = { userId: 8, name: "일반 사용자", role: "사용자" };
+  assert.equal((await GET()).status, 403);
+  assert.equal((await patch({ enabled: false })).status, 403);
 
-  assert.match(panel, /예비조사 V2 자동추천 계열 전체/);
-  assert.match(panel, /기존 방식으로 운영합니다/);
-  assert.match(panel, /정책 ON\/OFF 변경만으로 과거 예비조사 계획을 자동 재계산/);
-  assert.match(panel, /policy\.enabled && \(/);
-  assert.match(panel, /적용 시작 연도, 주기, 측정일을 모두 입력해야 합니다/);
-  assert.match(panel, /disabled=\{!policy\.enabled \|\| saving\}/);
-});
-
-test("정책 적용 시작 연도는 Select로 제공하고 KST 현재 연도를 기본값으로 사용한다", () => {
-  const panel = read("components/admin/PreliminarySurveyPolicyPanel.tsx");
-
-  assert.match(panel, /getKSTYear/);
-  assert.match(panel, /value=\{policy\.effective_start_year \?\? getKSTYear\(\)\}/);
-
-  const yearSelect = /적용 시작 연도[\s\S]*?<select[\s\S]*?<\/select>/;
-  assert.match(panel, yearSelect);
-  assert.doesNotMatch(panel, /type="number"/);
-
-  assert.match(panel, /getEffectiveStartYearOptions/);
-  assert.match(panel, /length: 7/);
-  assert.match(panel, /currentKstYear - 2 \+ index/);
-
-  assert.match(panel, /storedYear !== null && !options\.includes\(storedYear\)/);
-});
-
-test("정책 API는 관리자 서버 권한과 실제 날짜 검증을 유지한다", () => {
-  const api = read("app/api/admin/preliminary-survey-policy/route.ts");
-
-  assert.equal((api.match(/checkPermission\("system:settings"\)/g) || []).length, 2);
-  assert.match(api, /function isValidIsoDate/);
-  assert.match(api, /toISOString\(\)\.slice\(0, 10\) === value/);
-  assert.ok(api.includes("body.enabled"));
-  assert.ok(api.includes("year === null"));
-  assert.ok(api.includes("period === null"));
-  assert.ok(api.includes("date === null"));
+  session = { userId: 9, name: "테스트 관리자", role: "관리자" };
+  const start = {
+    enabled: true, effective_start_year: 2028, effective_start_period: "상반기",
+    effective_start_measurement_date: "2028-02-29",
+  };
+  for (const invalid of [
+    { enabled: "true" }, { effective_start_year: null }, { effective_start_year: 1999 },
+    { effective_start_period: null }, { effective_start_period: "수시" },
+    { effective_start_measurement_date: null }, { effective_start_measurement_date: "2028-02-30" },
+  ]) {
+    assert.equal((await patch({ ...start, ...invalid })).status, 400, JSON.stringify(invalid));
+  }
+  assert.equal(dbCalls, 0);
+  const readBefore = await GET();
+  assert.equal(readBefore.status, 200);
+  assert.deepEqual(await readBefore.json(), { policy: { enabled: false } });
+  assert.equal((await patch(start)).status, 200);
+  assert.equal(saved?.effective_start_measurement_date, "2028-02-29");
+  assert.equal(saved?.updated_by, 9);
+  assert.equal((await patch({ enabled: false })).status, 200);
+  assert.equal(saved?.enabled, false);
+  assert.equal(saved?.effective_start_measurement_date, null);
 });
 
 test("기존 지정한계 API와 저장 흐름은 같은 경로를 유지한다", () => {
