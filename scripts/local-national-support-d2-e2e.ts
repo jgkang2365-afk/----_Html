@@ -49,8 +49,8 @@ function assertDb<T>(result: { data: T; error: { message: string } | null }): T 
   return result.data;
 }
 
-async function until<T>(description: string, read: () => Promise<T | null>) {
-  const deadline = Date.now() + 100_000;
+async function until<T>(description: string, read: () => Promise<T | null>, timeoutMs = 100_000) {
+  const deadline = Date.now() + timeoutMs;
   do {
     const value = await read();
     if (value !== null) return value;
@@ -150,6 +150,7 @@ async function run() {
   const nextMode = process.env.NATIONAL_SUPPORT_E2E_USE_BUILD === "true" ? "start" : "dev";
   launch([next, nextMode, "--hostname", "127.0.0.1", "--port", "3197"], {
     ...localEnv, VERCEL: "1", REPORT_STORAGE_ROOT: "", NATIONAL_SUPPORT_WORKER_ENABLED: "false",
+    GOOGLE_CALENDAR_ID: "", GOOGLE_CREDENTIALS_JSON: "",
   });
 
   let mode: "support" | "restricted" | "none" | "apply" = "support";
@@ -193,9 +194,9 @@ async function run() {
     });
   }
 
-  async function request(route: string, body?: unknown, cookie?: string) {
+  async function request(route: string, body?: unknown, cookie?: string, method?: "PATCH") {
     const response = await fetch(app + route, {
-      method: body === undefined ? "GET" : "POST",
+      method: method ?? (body === undefined ? "GET" : "POST"),
       headers: { ...(body === undefined ? {} : { "content-type": "application/json" }), ...(cookie ? { cookie } : {}) },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
@@ -223,17 +224,106 @@ async function run() {
     return { ...row, target_id: row.id, intent: "direct", mode: "lookup_only" };
   }
 
-  async function terminal(filter: { job: string } | { code: string }) {
+  async function terminal(filter: { job: string } | { code: string }, timeoutMs?: number) {
     return until("Job did not terminate: " + JSON.stringify(filter), async () => {
-      const query = db.from("automation_jobs").select("id,status,result_code,portal_started_at,error_message")
+      const query = db.from("automation_jobs").select("id,status,result_code,portal_started_at,effect_started_at,effect_confirmed_at,error_message")
         .in("status", ["COMPLETED", "FAILED", "CONFIRM_REQUIRED"]);
       const condition = "job" in filter ? query.eq("id", filter.job) : query.eq("request_payload->>code", filter.code);
       return assertDb(await condition.maybeSingle());
-    });
+    }, timeoutMs);
   }
 
-  const day = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Seoul", dateStyle: "short" })
-    .format(new Date(Date.now() + 86_400_000));
+  function kstDay(offset: number) {
+    return new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Seoul", dateStyle: "short" })
+      .format(new Date(Date.now() + offset * 86_400_000));
+  }
+
+  async function verifyNewBusinessRegistrations(administratorCookie: string, ordinaryCookie: string) {
+    mode = "apply";
+    const firstDate = kstDay(3);
+    const d2Slot = new Date(kstDay(1) + "T17:00:00+09:00").toISOString();
+    const nextDay = kstDay(1);
+    const cases = [
+      { index: 0, type: "first_measurement", date: firstDate, cookie: administratorCookie },
+      { index: 1, type: "external_new", date: null, cookie: ordinaryCookie },
+    ] as const;
+    const worker = newWorker();
+
+    async function jobsFor(code: string) {
+      return assertDb(await db.from("automation_jobs")
+        .select("id,status,available_at,portal_started_at,request_payload")
+        .eq("job_type", "NATIONAL_SUPPORT").eq("request_payload->>code", code));
+    }
+
+    for (const scenario of cases) {
+      const code = targets[scenario.index];
+      // The registration form selects a master business. The target and its
+      // reservation are created solely through the normal registration endpoint.
+      assertDb(await db.from("business_info").insert({
+        code, business_name: "합성 " + scenario.type, representative_name: "합성대표",
+      }));
+      const fields = {
+        code, year, period, business_name: "합성 " + scenario.type, business_type: scenario.type,
+        measurement_date: scenario.date, industrial_accident_number: "1000000000" + (scenario.index + 1),
+        commencement_number: "00000000000", representative_name: "합성대표",
+        manager_name: "합성담당", manager_mobile: "01098765432", total_employees: 21,
+      };
+      const registered = await request("/api/businesses", fields, scenario.cookie);
+      assert.equal(registered.status, 200, JSON.stringify(registered.result));
+      assert.equal(registered.result.data.business_type, scenario.type);
+      assert.equal(registered.result.data.measurement_date, scenario.date);
+      assert.equal(registered.result.data.national_support_status, null);
+      const id = registered.result.data.id;
+      const originalJobs = await jobsFor(code);
+      if (scenario.date) {
+        assert.equal(originalJobs.length, 1);
+        assert.equal(originalJobs[0].status, "PENDING");
+        assert.equal(originalJobs[0].portal_started_at, null);
+        assert.equal(new Date(originalJobs[0].available_at).toISOString(), d2Slot);
+      } else {
+        assert.equal(originalJobs.length, 0, "An unscheduled registration has no reservation");
+      }
+      assert.equal(navigations, scenario.index, "The registration alone cannot access the portal");
+      assert.equal((await request("/api/businesses", fields, scenario.cookie)).status, 409);
+
+      const edited = await request("/api/businesses", { id, code, year, period,
+        updates: { measurement_date: nextDay, measurement_end_date: nextDay },
+      }, scenario.cookie, "PATCH");
+      assert.equal(edited.status, 200, JSON.stringify(edited.result));
+      const dueJobs = await jobsFor(code);
+      assert.equal(dueJobs.length, 1);
+      assert.equal(dueJobs[0].request_payload.schedule, "d2");
+      assert.equal(dueJobs[0].request_payload.measurement_day, nextDay);
+      assert.ok(Date.parse(dueJobs[0].available_at) <= Date.now() + 1_000, "D-1 save must be immediately available");
+      if (originalJobs.length) assert.equal(dueJobs[0].id, originalJobs[0].id);
+
+      const result = await terminal({ job: dueJobs[0].id }, 180_000);
+      assert.equal(result.status, "COMPLETED", result.error_message || "");
+      assert.equal(result.result_code, "APPLIED_WAITING_RESULT");
+      assert.ok(result.portal_started_at && result.effect_started_at && result.effect_confirmed_at);
+      assert.equal(assertDb(await db.from("measurement_journal").select("id")
+        .eq("code", code).eq("measurement_year", year).eq("measurement_period", period)).length, 0);
+      const state = assertDb(await db.from("measurement_target_business")
+        .select("business_type,measurement_date,sync_status,national_support_status").eq("id", id).single());
+      assert.deepEqual(state, {
+        business_type: scenario.type, measurement_date: nextDay,
+        sync_status: "신청완료대기", national_support_status: null,
+      });
+      assert.equal((await jobsFor(code)).length, 1, "D-2 must not produce a final lookup");
+      for (const count of [navigations, submittedLookups, applications, submittedApplications]) {
+        assert.equal(count, scenario.index + 1, "Each type needs exactly one lookup and one application");
+      }
+      console.log("D2 신규 등록 PASS", {
+        type: scenario.type, initialReservation: scenario.date ? d2Slot : null,
+        savedDate: nextDay, d1AvailableAt: dueJobs[0].available_at,
+        lookupNavigations: 1, submittedLookups: 1, applicationNavigations: 1, submittedApplications: 1,
+        resultCode: result.result_code, status: state.sync_status, effectRecorded: true, followupJobs: 0,
+      });
+    }
+    stop(worker);
+  }
+
+  const day = kstDay(1);
   try {
     await until("Next test server did not start", async () => {
       try { return (await fetch(app + "/api/test-env")).ok ? true : null; }
@@ -241,6 +331,10 @@ async function run() {
     });
     const administratorCookie = await login(admin.name);
     const ordinaryCookie = await login(ordinary.name);
+    if (process.argv.includes("--new-business")) {
+      await verifyNewBusinessRegistrations(administratorCookie, ordinaryCookie);
+      return;
+    }
     const route = "/api/businesses/national-support";
     if (process.argv.includes("--application-only")) {
       mode = "apply";
