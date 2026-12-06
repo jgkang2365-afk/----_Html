@@ -10,7 +10,7 @@ import { resolveNationalSupportRepresentative } from "@/lib/national-support/rep
 export const dynamic = "force-dynamic";
 
 /**
- * 국고 일괄 처리를 위한 통계 요약 및 미완료 목록 조회 API
+ * 국고 일괄 처리를 위한 통계 요약 및 조회 가능 목록 API
  * GET /api/businesses/national-support/status-summary
  */
 export async function GET(request: NextRequest) {
@@ -67,7 +67,7 @@ export async function GET(request: NextRequest) {
     const failed = allTargets.filter((t) => t.sync_status === "실패").length;
     
     // 일괄 처리(조회)가 가능한 유효 대상 필터링
-    // (성공이 아니고, 수시 주기가 아니며, 필수 정보(산재번호, 개시번호, 대표자명)가 채워진 대상)
+    // 정기 주기, 활성 상태와 조회 필수 정보를 확인한다.
     const codes = [...new Set(allTargets.map(target => target.code).filter(Boolean))];
     const { data: businessInfo, error: businessInfoError } = codes.length
       ? await supabase.from("business_info")

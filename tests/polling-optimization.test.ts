@@ -2,8 +2,6 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
-  NATIONAL_SUPPORT_STALE_THRESHOLD_MS,
-  NATIONAL_SUPPORT_STALE_WATCHDOG_MS,
   WORKER_ACTIVE_POLL_MS,
   nextWorkerPollingState,
 } from "../lib/automation/worker-polling-policy";
@@ -53,15 +51,14 @@ test("background_jobs 오류 후 정상 작업 발견 시 5초로 복귀한다",
   assert.match(source, /catch \(e: any\)[\s\S]*return "error"/);
 });
 
-test("national_support stale watchdog은 10분 기준을 유지하고 5분마다 분리 실행한다", () => {
-  const source = readFileSync("lib/automation/worker-daemon.ts", "utf8");
-
-  assert.equal(NATIONAL_SUPPORT_STALE_THRESHOLD_MS, 10 * 60 * 1_000);
-  assert.equal(NATIONAL_SUPPORT_STALE_WATCHDOG_MS, 5 * 60 * 1_000);
-  assert.match(source, /runStaleNationalSupportWatchdog/);
-  assert.match(source, /\.eq\('job_type', 'national_support'\)/);
-  assert.match(source, /\.eq\('status', 'processing'\)/);
-  assert.match(source, /\.lt\('updated_at', staleThreshold\)/);
+test("건강디딤돌 임대 만료는 공통 Worker가 복구하고 legacy watchdog은 외부 접근 경로를 갖지 않는다", () => {
+  const oldWorker = readFileSync("lib/automation/worker-daemon.ts", "utf8");
+  const worker = readFileSync("lib/automation/local-automation-worker.ts", "utf8");
+  const migration = readFileSync("supabase/migrations/20261206141249_national_support_d2_once.sql", "utf8");
+  assert.doesNotMatch(oldWorker, /runStaleNationalSupportWatchdog|processNationalSupportJob/);
+  assert.match(worker, /rpc\("recover_national_support_worker"/);
+  assert.match(migration, /worker_lease_expires_at = clock_now \+ interval '10 minutes'/);
+  assert.match(migration, /portal_started_at IS NOT NULL/);
 });
 
 test("MES는 Realtime wake-up이며 실행 중 lease·취소·timeout을 유지한다", () => {

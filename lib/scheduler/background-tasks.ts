@@ -5,11 +5,7 @@ import { getKSTDateString } from '../utils/date-utils';
 import { K2B_VERIFY_SCHEDULE } from '../constants/k2b-verification';
 import { buildK2BSyncRange } from '../automation/k2b-original-sync';
 import { K2B_VERIFY_UNRESOLVED_DAYS } from '../constants/k2b-verification';
-import { enqueueAutomationJob, mesScheduledIdempotencyKey, nationalSupportIdempotencyKey } from '../automation/jobs';
-import { forEachAscendingIdPage } from './id-pages';
-import { readNationalSupportExecutionDecision } from '../national-support/automation-contract';
-import { resolveNationalSupportRepresentative } from '../national-support/representative';
-import { hasNationalSupportApplicationInformation, normalizeElevenDigitNumber, isSingleNationalSupportRepresentative } from '../national-support/eligibility';
+import { enqueueAutomationJob, mesScheduledIdempotencyKey } from '../automation/jobs';
 
 const KST_CRON_OPTIONS = { timezone: 'Asia/Seoul' };
 
@@ -110,10 +106,6 @@ export class BackgroundTasks {
 
         // Post-sync actions wake on their own durable signal/available_at.
 
-        cron.schedule('0 17 * * *', async () => {
-            await this.enqueueDailyNationalSupportChecks();
-        }, KST_CRON_OPTIONS);
-
         // 4. 전일 K2B 실제 결과 검증. 큐 RPC가 업로드와의 활성 작업 충돌 및 날짜 중복을 막는다.
         cron.schedule(K2B_VERIFY_SCHEDULE, async () => {
             await this.enqueueDailyK2BVerification();
@@ -185,69 +177,6 @@ export class BackgroundTasks {
         } catch (error) {
             console.error('[BackgroundTasks] MES 후속 점검 처리 실패:', error);
         }
-    }
-
-    /** 17:00 KST: enqueue once only; the Windows Realtime worker performs it. */
-    public async enqueueDailyNationalSupportChecks(): Promise<void> {
-        if (process.env.NATIONAL_SUPPORT_WORKER_ENABLED !== "true") return;
-        const admin = createAdminClient();
-        const date = getKSTDateString();
-        const pageSize = 500;
-        let enqueued = 0;
-        let failed = 0;
-        await forEachAscendingIdPage(pageSize, async (lastId, limit) => {
-          const { data, error } = await admin.from('measurement_target_business')
-              .select('id, code, year, period, industrial_accident_number, commencement_number, representative_name, manager_name, manager_mobile, national_support_status, is_registered')
-              .is('national_support_status', null)
-              .in('is_registered', ['미실시', '실시'])
-              .not('code', 'is', null)
-              .not('year', 'is', null)
-              .not('period', 'is', null)
-              .gt('id', lastId).order('id', { ascending: true }).limit(limit);
-          if (error) throw error;
-          return data || [];
-        }, async (target) => {
-            if (String(target.period).includes('(수시)')) return;
-            const { data: businessInfo, error: businessInfoError } = await admin
-              .from('business_info')
-              .select('representative_name, national_support_representative_name')
-              .eq('code', target.code)
-              .maybeSingle();
-            if (businessInfoError) throw businessInfoError;
-            const representative = resolveNationalSupportRepresentative(
-              businessInfo?.national_support_representative_name,
-              businessInfo?.representative_name || target.representative_name,
-            );
-            if (!normalizeElevenDigitNumber(target.industrial_accident_number) ||
-                !normalizeElevenDigitNumber(target.commencement_number) || !representative) return;
-            const mode = isSingleNationalSupportRepresentative(representative) && hasNationalSupportApplicationInformation({
-                industrial_accident_number: target.industrial_accident_number,
-                commencement_number: target.commencement_number,
-                representative_name: representative,
-                manager_name: target.manager_name,
-                manager_mobile: target.manager_mobile,
-            }) ? 'apply_if_missing' : 'lookup_only';
-            const decision = await readNationalSupportExecutionDecision(admin, { ...target, target_id: target.id },
-                { intent: 'automatic', mode });
-            if (decision.action === 'skip') return;
-            await enqueueAutomationJob(admin, {
-                jobType: 'NATIONAL_SUPPORT',
-                idempotencyKey: nationalSupportIdempotencyKey('scheduled_lookup', String(target.code), target.year, target.period, date),
-                targetKey: `national-support:${target.id}`,
-                requestPayload: {
-                    target_id: target.id, code: target.code, year: target.year, period: target.period,
-                    sanjae: target.industrial_accident_number, commencement: target.commencement_number,
-                    representative, contact_name: target.manager_name || '', contact_phone: target.manager_mobile || '',
-                    intent: 'automatic',
-                    mode: decision.mode, scheduled_at: date,
-                },
-            });
-            enqueued += 1;
-        }, (target, error) => {
-            failed += 1;
-            console.error(`[BackgroundTasks] 건강디딤돌 예약 실패 target=${target.id}`, error);
-        });
-        console.log(`[BackgroundTasks] 건강디딤돌 예약 완료 enqueued=${enqueued} failed=${failed}`);
     }
 
     /**

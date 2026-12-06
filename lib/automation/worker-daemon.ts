@@ -17,11 +17,7 @@ import { findReportFiles } from '../utils/findReportFiles';
 import { getKSTISOString, getKSTDateString } from '../utils/date-utils';
 import { requestK2BCalendarSync } from "./k2b-calendar-sync-client";
 import { beginK2BPostUploadResult, finalizeK2BPostUploadResult, markK2BGridConfirmationFailure, type K2BPostUploadResult } from "./k2b-post-upload-result";
-import { processNationalSupportJob } from "./national-support-worker";
-import { enqueueAutomationJob } from "./jobs";
 import {
-    NATIONAL_SUPPORT_STALE_THRESHOLD_MS,
-    NATIONAL_SUPPORT_STALE_WATCHDOG_MS,
     WORKER_ACTIVE_POLL_MS,
     type WorkerPollOutcome,
     nextWorkerPollingState,
@@ -54,15 +50,13 @@ export function resolveK2BVerifyTrigger(payload: unknown): K2BVerifyTrigger {
 /**
  * 백그라운드 작업기 데몬 (Worker Daemon)
  * 로컬 서버 환경에서만 가동되며, background_jobs 테이블을 감시해
- * 이메일, K2B, 건강디딤돌 조회 작업을 비동기 처리합니다.
+ * 이메일과 K2B 작업을 비동기 처리합니다.
  */
 export class WorkerDaemon {
     private static instance: WorkerDaemon;
     private pollingTimer: NodeJS.Timeout | null = null;
-    private staleWatchdogInterval: NodeJS.Timeout | null = null;
     private isRunning: boolean = false;
     private isProcessing: boolean = false;
-    private isRecoveringStaleJobs: boolean = false;
     private idlePollCount: number = 0;
     private currentK2BService: K2BService | null = null;
     private currentJobId: string | null = null;
@@ -108,10 +102,6 @@ export class WorkerDaemon {
         this.isRunning = true;
         this.idlePollCount = 0;
         this.scheduleNextPoll(WORKER_ACTIVE_POLL_MS);
-        this.staleWatchdogInterval = setInterval(
-            () => void this.runStaleNationalSupportWatchdog(),
-            NATIONAL_SUPPORT_STALE_WATCHDOG_MS,
-        );
     }
 
     /**
@@ -125,11 +115,6 @@ export class WorkerDaemon {
             clearTimeout(this.pollingTimer);
             this.pollingTimer = null;
         }
-        if (this.staleWatchdogInterval) {
-            clearInterval(this.staleWatchdogInterval);
-            this.staleWatchdogInterval = null;
-        }
-
         if (wasRunning) {
             console.log("[WorkerDaemon] 백그라운드 작업기(Worker Daemon)를 정지했습니다.");
         }
@@ -167,6 +152,7 @@ export class WorkerDaemon {
                 .from('background_jobs')
                 .select('*')
                 .eq('status', 'pending')
+                .neq('job_type', 'national_support')
                 .lte('available_at', new Date().toISOString())
                 .order('available_at', { ascending: true })
                 .order('created_at', { ascending: true })
@@ -212,8 +198,6 @@ export class WorkerDaemon {
                 await this.processK2BVerifyJob(job);
             } else if (job.job_type === 'k2b_original_sync') {
                 await this.processK2BOriginalSyncJob(job);
-            } else if (job.job_type === 'national_support') {
-                await this.processNationalSupportJob(job);
             } else {
                 throw new Error(`알 수 없는 작업 유형: ${job.job_type}`);
             }
@@ -226,66 +210,6 @@ export class WorkerDaemon {
         } finally {
             this.isProcessing = false;
             this.currentJobId = null;
-        }
-    }
-
-    private async runStaleNationalSupportWatchdog() {
-        if (this.isRecoveringStaleJobs) return;
-
-        this.isRecoveringStaleJobs = true;
-        try {
-            const supabase = await createClient();
-            await this.recoverStaleNationalSupportJobs(supabase);
-        } catch (e: any) {
-            console.error('[WorkerDaemon] 건강디딤돌 watchdog 오류:', e.message);
-        } finally {
-            this.isRecoveringStaleJobs = false;
-        }
-    }
-
-    private async recoverStaleNationalSupportJobs(supabase: any) {
-        const staleThreshold = new Date(Date.now() - NATIONAL_SUPPORT_STALE_THRESHOLD_MS).toISOString();
-        const { data: staleJobs, error } = await supabase
-            .from('background_jobs')
-            .select('id, payload, updated_at')
-            .eq('job_type', 'national_support')
-            .eq('status', 'processing')
-            .lt('updated_at', staleThreshold)
-            .limit(5);
-
-        if (error) {
-            console.error('[WorkerDaemon] 건강디딤돌 장기 processing 작업 확인 실패:', error.message);
-            return;
-        }
-
-        if (!staleJobs || staleJobs.length === 0) return;
-
-        for (const job of staleJobs) {
-            const message = '건강디딤돌 조회가 장시간 종료되지 않아 자동 실패 처리되었습니다. 다시 조회를 눌러 재시도해주세요.';
-            await supabase
-                .from('background_jobs')
-                .update({
-                    status: 'failed',
-                    error_message: message,
-                    updated_at: getKSTISOString()
-                })
-                .eq('id', job.id)
-                .eq('status', 'processing');
-
-            const targetId = job.payload?.target_id;
-            if (targetId) {
-                await supabase
-                    .from('measurement_target_business')
-                    .update({
-                        sync_status: '실패',
-                        sync_error_message: message,
-                        updated_at: getKSTISOString()
-                    })
-                    .eq('id', targetId)
-                    .in('sync_status', ['신청중', '조회중']);
-            }
-
-            console.warn(`[WorkerDaemon] 장기 processing 건강디딤돌 작업 자동 실패 처리: ${job.id}`);
         }
     }
 
@@ -302,36 +226,6 @@ export class WorkerDaemon {
     private async cancelJob(jobId: string, requestUser: any, label: string) {
         await this.updateJobStatus(jobId, 'cancelled', '사용자가 중단 요청을 실행했습니다.');
         await this.createInAppNotification(requestUser?.id, 'warning', `[${label} 중단] 사용자 요청으로 남은 작업을 중단했습니다.`);
-    }
-
-    private async processNationalSupportJob(job: any) {
-        try {
-            const result = await processNationalSupportJob({
-                ...job.payload,
-                attempt_count: job.attempt_count ?? job.payload?.attempt_count ?? 0,
-            });
-            await this.updateJobStatus(job.id, 'success');
-            if (result.followUp) {
-                const supabase = await createClient();
-                const payload = result.followUp.payload;
-                const { data: journal } = await supabase.from('measurement_journal')
-                    .select('code').eq('code', payload.code).eq('measurement_year', Number(payload.year))
-                    .eq('measurement_period', payload.period).maybeSingle();
-                if (!journal) await enqueueAutomationJob(supabase, {
-                    jobType: 'NATIONAL_SUPPORT',
-                    idempotencyKey: `national-support:legacy-final:${job.id}:${payload.attempt_count || 0}`,
-                    targetKey: `national-support:${payload.target_id}`,
-                    requestPayload: payload,
-                    availableAt: result.followUp.availableAt.toISOString(),
-                });
-            }
-        } catch (error: any) {
-            await this.updateJobStatus(
-                job.id,
-                'failed',
-                error?.message || '건강디딤돌 조회 작업 실패'
-            );
-        }
     }
 
     /**

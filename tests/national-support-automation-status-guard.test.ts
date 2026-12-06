@@ -59,21 +59,13 @@ test("Skipped closed targets do not become confirmed non-support", () => {
   assert.equal((projection as any).national_support_status, undefined);
 });
 
-test("Scheduler and both worker guard boundaries check live status", () => {
+test("Schedule and effect boundaries read the live source and run only in the designated worker", () => {
   const root = process.cwd();
   const scheduler = readFileSync(path.join(root,"lib/scheduler/background-tasks.ts"),"utf8");
   const worker = readFileSync(path.join(root,"lib/automation/local-automation-worker.ts"),"utf8");
-  assert.match(scheduler,/\.in\('is_registered', \['미실시', '실시'\]\)/);
-  assert.match(scheduler,/await readNationalSupportExecutionDecision\(admin,/);
-  assert.equal((worker.match(/readNationalSupportExecutionDecision\(supabase, payload,/g)||[]).length,3);
+  assert.doesNotMatch(scheduler, /enqueueDailyNationalSupportChecks|scheduled_lookup/);
+  assert.match(worker, /rpc\("begin_national_support_lookup"/);
+  assert.match(worker, /rpc\("mark_national_support_effect_started"/);
   assert.equal((worker.match(/beforeApply: true/g)||[]).length,2);
-});
-
-
-test("Dedicated host opt-in prevents development Next servers from scheduling or running portal tasks", () => {
-  const root = process.cwd();
-  const scheduler = readFileSync(path.join(root,"lib/scheduler/background-tasks.ts"),"utf8");
-  const worker = readFileSync(path.join(root,"lib/automation/local-automation-worker.ts"),"utf8");
-  assert.match(scheduler,/process\.env\.NATIONAL_SUPPORT_WORKER_ENABLED !== "true"/);
   assert.match(worker,/process\.env\.NATIONAL_SUPPORT_WORKER_ENABLED !== "true"/);
 });

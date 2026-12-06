@@ -13,7 +13,7 @@ const route = fs.readFileSync(
 );
 
 test("건강디딤돌 요청은 공통 idempotency enqueue로 한 번만 등록한다", () => {
-  assert.match(route, /enqueueAutomationJob/);
+  assert.match(route, /enqueue_direct_national_support_job/);
   assert.match(route, /nationalSupportIdempotencyKey/);
   assert.doesNotMatch(route, /sync_status\.is\.null/);
   assert.doesNotMatch(route, /sync_status\.not\.in/);
@@ -60,17 +60,16 @@ test("target_id의 canonical code/year/period가 다르면 409이고 guard·payl
   assert.match(route, /const \{ id: canonicalTargetId, code, year, period \} = canonicalTarget/);
   assert.match(route, /readNationalSupportExecutionDecision\([\s\S]*?createAdminClient\(\), executionTarget/);
   assert.match(route, /target_id: canonicalTargetId/);
-  assert.match(route, /targetKey: `national-support:\$\{canonicalTargetId\}`/);
 });
 
-test("JOURNAL_REGISTERED_SKIP는 네 UI 호출 경로 모두 제외로 분류하며 작업 대기로 표시하지 않는다", () => {
+test("JOURNAL_REGISTERED_SKIP는 남아 있는 세 UI 호출 경로 모두 제외로 분류하며 작업 대기로 표시하지 않는다", () => {
   assert.equal(nationalSupportApplyOutcome({ resultCode: "JOURNAL_REGISTERED_SKIP" }), "excluded");
   assert.equal(nationalSupportApplyOutcome({ resultCode: "JOURNAL_REGISTERED_SKIP", instantSync: true }), "excluded");
   assert.equal(nationalSupportApplyOutcome({ instantSync: true }), "instant");
   assert.equal(nationalSupportApplyOutcome({}), "queued");
   const management = fs.readFileSync(path.join(process.cwd(), "components/features/MeasurementTargetBusinessManagement.tsx"), "utf8");
   const users = fs.readFileSync(path.join(process.cwd(), "components/features/UserManagement.tsx"), "utf8");
-  assert.equal((management.match(/nationalSupportApplyOutcome\([^)]*\) === "excluded"/g) ?? []).length, 3);
+  assert.equal((management.match(/nationalSupportApplyOutcome\([^)]*\) === "excluded"/g) ?? []).length, 2);
   assert.equal((users.match(/nationalSupportApplyOutcome\([^)]*\) === "excluded"/g) ?? []).length, 1);
   assert.match(management, /\[제외\].*resJson\.message/);
   assert.match(users, /\[제외\].*resJson\.message/);

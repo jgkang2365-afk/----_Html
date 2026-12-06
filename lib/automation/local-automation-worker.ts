@@ -1,12 +1,13 @@
+import { randomUUID } from "node:crypto";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { claimNextAutomationJob, updateAutomationJobOwned } from "@/lib/automation/jobs";
-import { processNationalSupportJob, type NationalSupportJobPayload } from "@/lib/automation/national-support-worker";
+import { updateAutomationJobOwned } from "@/lib/automation/jobs";
+import { processNationalSupportJob, hydrateScheduledNationalSupport, NationalSupportPortalError, parsePortalRetryAfter, type NationalSupportJobPayload } from "@/lib/automation/national-support-worker";
 import { isCurrentNationalSupportApplicationReady } from "@/lib/national-support/apply-readiness";
 import { readNationalSupportExecutionDecision, nationalSupportCompatibilityProjection, type NationalSupportResultCode } from "@/lib/national-support/automation-contract";
 import { syncToMasterTables } from "@/lib/sync/master-tables";
 
 const NATIONAL_SUPPORT = "NATIONAL_SUPPORT";
-const workerId = `local-automation-${process.pid}`;
+const workerId = "local-automation-" + process.pid + "-" + randomUUID();
 
 export function shouldRunNationalSupportJournalGuard(payload: Pick<NationalSupportJobPayload, "mode" | "intent">) {
   return payload.mode !== "final_lookup" && !(payload.intent === "direct" && payload.mode === "lookup_only");
@@ -55,7 +56,7 @@ export class LocalAutomationWorker {
         process.env.NATIONAL_SUPPORT_WORKER_ENABLED !== "true") return;
     this.started = true;
     const supabase = createAdminClient();
-    const wake = () => void this.drain();
+    const wake = () => void this.drain().catch(error => console.error("[LocalAutomationWorker] 큐 오류", error));
     supabase.channel("local-automation-worker")
       .on("postgres_changes", {
         event: "*", schema: "public", table: "automation_job_signals", filter: "job_type=eq.NATIONAL_SUPPORT",
@@ -120,17 +121,21 @@ export class LocalAutomationWorker {
     status: "COMPLETED" | "FAILED" | "CONFIRM_REQUIRED",
     code: NationalSupportResultCode | null, error: string | null = null,
     effectConfirmed = false,
+    explanation: string | null = null,
   ) {
-    const { error: rpcError } = await createAdminClient().rpc("complete_national_support_automation_job", {
+    const { data, error: rpcError } = await createAdminClient().rpc("complete_national_support_portal_job", {
       p_job_id: jobId, p_worker_id: workerId, p_status: status, p_result_code: code,
       p_result_payload: code ? { result_code: code } : null,
       p_error_code: error ? "NATIONAL_SUPPORT_WORKER_ERROR" : null,
       p_error_message: error, p_target_id: Number(payload.target_id),
-      p_sync_status: status === "FAILED" ? "실패" : nationalSupportCompatibilityProjection(code!).sync_status,
-      p_sync_error_message: error,
+      p_sync_status: status === "FAILED" ? "실패"
+        : payload.schedule === "d2" && code === "LOOKUP_NO_RESULT" ? "확인대기"
+        : nationalSupportCompatibilityProjection(code!).sync_status,
+      p_sync_error_message: error ?? explanation,
       p_effect_confirmed: effectConfirmed,
     });
     if (rpcError) throw rpcError;
+    return data?.result_code === "SUPPORT" || data?.result_code === "NON_SUPPORT";
   }
 
   /** Secondary master projection follows the authoritative terminal commit. */
@@ -156,8 +161,16 @@ export class LocalAutomationWorker {
   private async projectRunning(payload: NationalSupportJobPayload) {
     const { error } = await createAdminClient().from("measurement_target_business").update({
       sync_status: "조회중", sync_error_message: null, updated_at: new Date().toISOString(),
-    }).eq("id", payload.target_id);
+    }).eq("id", payload.target_id).or("national_support_status.is.null,national_support_status.not.in.(대상,비대상)");
     if (error) throw error;
+  }
+
+  private async canStillApply(supabase: ReturnType<typeof createAdminClient>, jobId: string) {
+    const { data, error } = await supabase.rpc("national_support_application_window", {
+      p_job_id: jobId, p_worker_id: workerId,
+    });
+    if (error) throw error;
+    return data === true;
   }
 
   private async drain() {
@@ -167,22 +180,49 @@ export class LocalAutomationWorker {
     }
     this.draining = true;
     const supabase = createAdminClient();
+    let gateWakeAt: Date | null = null;
     try {
-      await supabase.rpc("reconcile_stale_automation_jobs", { p_job_types: [NATIONAL_SUPPORT] });
+      const { error: recoverError } = await supabase.rpc("recover_national_support_worker");
+      if (recoverError) throw recoverError;
       for (;;) {
-        const job = await claimNextAutomationJob(supabase, workerId, [NATIONAL_SUPPORT]);
+        const { data, error } = await supabase.rpc("claim_next_national_support_job", { p_worker_id: workerId });
+        if (error) throw error;
+        const job = data?.job;
+        if (data?.wake_at) gateWakeAt = new Date(data.wake_at);
         if (!job) return;
-        const payload = job.request_payload as NationalSupportJobPayload;
+        let payload = job.request_payload as NationalSupportJobPayload;
+        const recordOutcome = async (kind: string, retryAfter?: string) => {
+          const { error } = await supabase.rpc("record_national_support_portal_outcome", {
+            p_job_id: job.id, p_worker_id: workerId, p_kind: kind,
+            p_retry_after: parsePortalRetryAfter(retryAfter),
+          });
+          if (error) throw error;
+        };
+        const refreshReservation = async () => {
+          if (payload.schedule !== "d2") return;
+          const { error } = await supabase.rpc("reserve_national_support_d2", { p_target_id: Number(payload.target_id) });
+          if (error) throw error;
+        };
         // Follow-up jobs are separate durable rows.  Carry the parent effect
         // lineage in their payload so an uncertain final lookup cannot be
         // downgraded to a retryable FAILED state after a worker restart.
         let effectStarted = payload.effect_started === true;
+        let portalStarted = false;
         try {
           if (payload.mode === "final_lookup" && !effectStarted) {
             const terminal = terminalForMalformedNationalSupportFinalLookup();
             await this.completeTerminal(job.id, payload, terminal.status, terminal.resultCode,
               "NATIONAL_SUPPORT_FINAL_LOOKUP_LINEAGE_MISSING");
             continue;
+          }
+          if (payload.schedule === "d2") {
+            const current = await hydrateScheduledNationalSupport(supabase, payload);
+            if (!current) {
+              await this.completeTerminal(job.id, payload, "COMPLETED", "APPLICATION_INFO_CHANGED_SKIP");
+              await refreshReservation();
+              continue;
+            }
+            payload = current;
           }
           let runPayload = payload;
           if (payload.mode !== "final_lookup") {
@@ -192,6 +232,7 @@ export class LocalAutomationWorker {
             });
             if (decision.action === "skip") {
               await this.completeTerminal(job.id, payload, "COMPLETED", decision.resultCode);
+              await refreshReservation();
               continue;
             }
             runPayload = { ...payload, mode: decision.mode };
@@ -200,6 +241,14 @@ export class LocalAutomationWorker {
           await updateAutomationJobOwned(supabase, job.id, workerId, { progress_stage: "신청조건 확인", progress_percent: 20 });
           const result = await processNationalSupportJob(runPayload, {
             onWorkerEvent: async (event) => {
+              if (event === "lookup_start") {
+                const { data: allow, error } = await supabase.rpc("begin_national_support_lookup", {
+                  p_job_id: job.id, p_worker_id: workerId, p_payload: runPayload,
+                });
+                if (error) throw error;
+                portalStarted = allow === true;
+                return portalStarted ? { allow: true } : { allow: false, reason: "INFO_CHANGED" };
+              }
               if (event === "journal_guard_before_apply") {
                 try {
                   const decision = await readNationalSupportExecutionDecision(supabase, payload, {
@@ -208,7 +257,8 @@ export class LocalAutomationWorker {
                   });
                   if (decision.action === "skip") return { allow: false, reason: decision.resultCode === "JOURNAL_REGISTERED_SKIP"
                     ? "JOURNAL_REGISTERED" : "TARGET_STATUS" };
-                  if (!await isCurrentNationalSupportApplicationReady(supabase, payload)) {
+                  if (!await isCurrentNationalSupportApplicationReady(supabase, payload) ||
+                      !(await this.canStillApply(supabase, job.id))) {
                     return { allow: false, reason: "INFO_CHANGED" };
                   }
                   return { allow: true };
@@ -225,17 +275,19 @@ export class LocalAutomationWorker {
                   });
                   if (decision.action === "skip") return { allow: false, reason: decision.resultCode === "JOURNAL_REGISTERED_SKIP"
                     ? "JOURNAL_REGISTERED" : "TARGET_STATUS" };
-                  if (!await isCurrentNationalSupportApplicationReady(supabase, payload)) {
+                  if (!await isCurrentNationalSupportApplicationReady(supabase, payload) ||
+                      !(await this.canStillApply(supabase, job.id))) {
                     return { allow: false, reason: "INFO_CHANGED" };
                   }
                 } catch (error) {
                   console.error("[NationalSupportWorker] effect 경계 재검사 실패", error);
                   return { allow: false, reason: "GUARD_ERROR" };
                 }
-                await updateAutomationJobOwned(supabase, job.id, workerId, {
-                  effect_started_at: new Date().toISOString(),
-                  progress_stage: "신청 요청 전송", progress_percent: 70,
+                const { data: marked, error } = await supabase.rpc("mark_national_support_effect_started", {
+                  p_job_id: job.id, p_worker_id: workerId,
                 });
+                if (error) throw error;
+                if (marked !== true) return { allow: false, reason: "INFO_CHANGED" };
                 // The in-memory boundary is true only after the durable
                 // ownership-checked marker succeeds.  A marker failure is
                 // therefore still a pre-effect error and is terminal FAILED.
@@ -246,6 +298,10 @@ export class LocalAutomationWorker {
             },
           });
           const code = result.resultCode;
+          if (code === "APPLIED_WAITING_RESULT" && !effectStarted) {
+            throw new Error("신청 완료 응답에 신청 효과 기록이 없습니다.");
+          }
+          if (portalStarted) await recordOutcome("normal");
           if (result.followUp) {
             const attempt = Number(result.followUp.payload.attempt_count || 0);
             const followupKey = `national-support:final:${payload.code}:${payload.year}:${payload.period}:${job.id}:${attempt}`;
@@ -262,15 +318,27 @@ export class LocalAutomationWorker {
             continue;
           }
           const terminal = terminalForNationalSupportResult(code, effectStarted);
-          await this.completeTerminal(job.id, payload, terminal.status,
-            terminal.resultCode, null, effectStarted && code === "APPLIED_WAITING_RESULT");
-          if (code === "SUPPORT" || code === "NON_SUPPORT") {
+          const finalSaved = await this.completeTerminal(job.id, payload, terminal.status,
+            terminal.resultCode, null, effectStarted && code === "APPLIED_WAITING_RESULT", result.message);
+          if (!portalStarted) await refreshReservation();
+          if (finalSaved) {
             await this.projectFinalMaster(payload);
           }
         } catch (error: any) {
-          const uncertain = effectStarted;
-          await this.completeTerminal(job.id, payload, uncertain ? "CONFIRM_REQUIRED" : "FAILED",
-            uncertain ? "APPLICATION_UNCERTAIN" : null, error?.message || String(error));
+          if (error instanceof NationalSupportPortalError) {
+            if (error.kind === "skipped") {
+              await this.completeTerminal(job.id, payload, effectStarted ? "CONFIRM_REQUIRED" : "COMPLETED",
+                effectStarted ? "APPLICATION_UNCERTAIN" : "APPLICATION_INFO_CHANGED_SKIP", null, false, error.message);
+              await refreshReservation();
+              continue;
+            }
+            await recordOutcome(error.kind, error.retryAfter);
+          } else if (portalStarted) {
+            await recordOutcome("business");
+          }
+          await this.completeTerminal(job.id, payload, effectStarted ? "CONFIRM_REQUIRED" : "FAILED",
+            effectStarted ? "APPLICATION_UNCERTAIN" : null, error?.message || String(error));
+          if (!portalStarted) await refreshReservation();
         }
       }
     } finally {
@@ -279,6 +347,7 @@ export class LocalAutomationWorker {
       // to recover the earliest durable future job.  There is no interval.
       try {
         await this.scheduleEarliestFuture(supabase);
+        if (gateWakeAt && gateWakeAt.getTime() > Date.now()) this.scheduleDelayedWake(supabase, gateWakeAt);
       } catch (error) {
         console.error("[LocalAutomationWorker] future job 예약 조회 실패", error);
       }

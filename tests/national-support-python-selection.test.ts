@@ -51,6 +51,7 @@ function loadWorker(platform: string, venvExists: boolean, spawnError = false) {
     if (name === "@/lib/national-support/apply-readiness") return {
       isCurrentNationalSupportApplicationReady: async () => true,
     };
+    if (name === "@/lib/national-support/representative") return {};
     if (name === "@/lib/national-support/workflow") return { FINAL_LOOKUP_DELAY_MS: 0, FINAL_LOOKUP_MAX_ATTEMPTS: 0 };
     if (name === "@/lib/national-support/eligibility") return {
       isValidNationalSupportContactName: () => true,
@@ -90,7 +91,7 @@ test("Windows에서 전용 venv가 있으면 그 Python으로 건강디딤돌 CL
   const worker = loadWorker("win32", true);
   assert.equal((await worker.processJob(payload) as { resultCode: string }).resultCode, "SUPPORT");
   assert.deepEqual(worker.commands, [worker.venvPython]);
-  assert.ok(worker.scripts[0].endsWith("apply_national_support_cli.py"));
+  assert.ok(worker.scripts[0].endsWith("national_support_flow_cli.py"));
   assert.ok(worker.logs.some(log => log.includes(worker.venvPython)));
 });
 

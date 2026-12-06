@@ -16,6 +16,8 @@ import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlsplit
+from selenium.common.exceptions import TimeoutException, WebDriverException
 
 from selenium import webdriver
 from selenium.webdriver.common.by import By
@@ -23,6 +25,7 @@ from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.chrome.service import Service
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.ui import WebDriverWait
+from selenium.webdriver.support.events import AbstractEventListener, EventFiringWebDriver
 from webdriver_manager.chrome import ChromeDriverManager
 
 
@@ -69,9 +72,117 @@ def classify_lookup_candidates(candidates):
     return "STANDBY" if exact_match_found else "NO_RESULT"
 
 
+class PortalFailure(RuntimeError):
+    def __init__(self, kind, message, retry_after=None):
+        super().__init__(message)
+        self.kind = kind
+        self.retry_after = retry_after
+
+
+def configure_portal_urls():
+    global LOOKUP_URL, APPLICATION_URL
+    mock_origin = os.getenv("NATIONAL_SUPPORT_MOCK_ORIGIN")
+    if os.getenv("NEXT_PUBLIC_APP_ENV") == "local" and not mock_origin:
+        raise PortalFailure("local_failure", "로컬 모의 공단 주소가 필요합니다.")
+    if not mock_origin:
+        return
+    try:
+        origin = urlsplit(mock_origin)
+        valid = (
+            os.getenv("NEXT_PUBLIC_APP_ENV") == "local"
+            and origin.scheme == "http" and origin.hostname == "127.0.0.1"
+            and origin.port and not origin.username and not origin.password
+            and origin.path in ("", "/") and not origin.query and not origin.fragment
+        )
+    except ValueError:
+        valid = False
+    if not valid:
+        raise PortalFailure("local_failure", "모의 공단은 명시된 로컬 127.0.0.1 주소여야 합니다.")
+    LOOKUP_URL = mock_origin.rstrip("/") + urlsplit(LOOKUP_URL).path
+    APPLICATION_URL = mock_origin.rstrip("/") + urlsplit(APPLICATION_URL).path
+
+
+def check_portal_access(driver):
+    if getattr(driver, "_health_portal_failure", None):
+        raise driver._health_portal_failure
+    try:
+        inspect_portal_access(driver)
+    except PortalFailure as error:
+        driver._health_portal_failure = error
+        raise
+
+
+def inspect_portal_access(driver):
+    expected = urlsplit(LOOKUP_URL).netloc
+    for entry in driver.get_log("performance"):
+        message = json.loads(entry["message"])["message"]
+        event = message.get("method")
+        params = message.get("params", {})
+        tracked_responses = getattr(driver, "_lookup_responses", None)
+        if event == "Network.loadingFinished" and tracked_responses is not None:
+            if params.get("requestId") in tracked_responses:
+                driver._lookup_response_complete = True
+        if event != "Network.responseReceived":
+            continue
+        response = params["response"]
+        if urlsplit(response.get("url", "")).netloc != expected:
+            continue
+        status = response.get("status")
+        headers = {name.lower(): value for name, value in response.get("headers", {}).items()}
+        retry_after = headers.get("retry-after")
+        if status in (403, 429) or (status == 503 and retry_after):
+            raise PortalFailure("portal_restricted", f"공단 HTTP {int(status)} 접근 제한",
+                                str(retry_after) if retry_after is not None else None)
+        if params.get("type") not in ("Document", "XHR", "Fetch"):
+            continue
+        if status in (502, 503, 504):
+            raise PortalFailure("site_unavailable", f"공단 HTTP {int(status)} 응답 오류")
+        if tracked_responses is not None and status and 200 <= status < 300:
+            tracked_responses.add(params["requestId"])
+    body = driver.find_elements(By.TAG_NAME, "body")
+    if body and re.search(r"IP\s*(?:접근|접속)\s*(?:제한|차단)|요청\s*(?:횟수|한도)\s*초과|too many requests",
+                          body[0].text, re.IGNORECASE):
+        raise PortalFailure("portal_restricted", "공단 페이지에서 접근 제한을 확인했습니다.")
+
+
+class PortalInteractionGuard(AbstractEventListener):
+    def before_find(self, by, value, driver):
+        check_portal_access(driver)
+
+    def before_click(self, element, driver):
+        check_portal_access(driver)
+
+    def before_execute_script(self, script, driver):
+        check_portal_access(driver)
+
+
+def wait_for_portal(driver, seconds, condition):
+    def guarded(browser):
+        check_portal_access(browser)
+        return condition(browser)
+    return WebDriverWait(driver, seconds).until(guarded)
+
+
+def portal_get(driver, url):
+    try:
+        driver.get(url)
+    except (TimeoutException, WebDriverException) as error:
+        if isinstance(error, TimeoutException) or any(code in str(error) for code in (
+            "ERR_NAME_NOT_RESOLVED", "ERR_CONNECTION", "ERR_INTERNET_DISCONNECTED", "ERR_TIMED_OUT",
+        )):
+            raise PortalFailure("site_unavailable", "공단 페이지에 연결할 수 없습니다.") from error
+        raise PortalFailure("local_failure", "로컬 브라우저 연결이 중단되었습니다.") from error
+    check_portal_access(driver)
+
+
 def create_driver():
     global profile_dir
     options = Options()
+    options.set_capability("goog:loggingPrefs", {"performance": "ALL"})
+    if os.getenv("NATIONAL_SUPPORT_MOCK_ORIGIN"):
+        # Restrict even a fixture redirect or subresource to loopback DNS.
+        options.add_argument("--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1")
+        options.add_argument("--no-proxy-server")
     headless = os.getenv("NATIONAL_SUPPORT_HEADLESS", "false").strip().lower() in (
         "1", "true", "yes", "y",
     )
@@ -101,10 +212,14 @@ def create_driver():
         "user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
         "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
     )
-    return webdriver.Chrome(
-        service=Service(ChromeDriverManager().install()),
-        options=options,
-    )
+    driver_executable = os.getenv("NATIONAL_SUPPORT_CHROMEDRIVER")
+    if os.getenv("NATIONAL_SUPPORT_MOCK_ORIGIN") and not driver_executable:
+        raise PortalFailure("local_failure", "모의 공단 시험에는 로컬 ChromeDriver 경로가 필요합니다.")
+    service_args = ["--disable-build-check"] if os.getenv("NATIONAL_SUPPORT_MOCK_ORIGIN") else []
+    driver = webdriver.Chrome(service=Service(driver_executable or ChromeDriverManager().install(),
+                                               service_args=service_args), options=options)
+    driver.set_page_load_timeout(30)
+    return driver
 
 
 def cleanup_profile():
@@ -122,8 +237,10 @@ def lookup_with_driver(driver, sanjae, commencement, representative, year, perio
     period = str(period or "").strip()
 
     print_log(f"건강디딤돌 결과 조회 시작: 연도={year}, 주기={period}")
-    driver.get(LOOKUP_URL)
-    WebDriverWait(driver, 15).until(
+    if not worker_boundary("lookup_start").get("allow"):
+        raise PortalFailure("skipped", "최신 원천 또는 자동 조회 예약이 변경되어 조회하지 않았습니다.")
+    portal_get(driver, LOOKUP_URL)
+    wait_for_portal(driver, 15,
         EC.presence_of_element_located(
             (By.XPATH, '//*[@id="contents"]/article/div[1]/div/figure[1]/div/input')
         )
@@ -148,38 +265,47 @@ def lookup_with_driver(driver, sanjae, commencement, representative, year, perio
     commencement_field.clear()
     commencement_field.send_keys(commencement)
 
+    check_portal_access(driver)
+    driver._lookup_responses = set()
+    driver._lookup_response_complete = False
     driver.find_element(By.XPATH, '//*[@id="contents"]/article/div[1]/button').click()
-    time.sleep(4)
+
+    def lookup_rows(browser):
+        if not browser._lookup_response_complete:
+            return False
+        tables = browser.find_elements(By.CSS_SELECTOR, "#applicateGrid")
+        if tables:
+            rows = tables[0].find_elements(By.CSS_SELECTOR, "tr td")
+            if rows:
+                return tables[0]
+        body = browser.find_element(By.TAG_NAME, "body").text
+        if "조회된 내역이 없습니다" in body:
+            return "empty"
+        return False
 
     try:
-        WebDriverWait(driver, 8).until(
-            EC.presence_of_element_located((By.CSS_SELECTOR, "#applicateGrid"))
-        )
-        table = driver.find_element(By.CSS_SELECTOR, "#applicateGrid")
+        table = wait_for_portal(driver, 12, lookup_rows)
+    except TimeoutException as error:
+        raise PortalFailure("site_unavailable", "정상 조회 결과 화면을 확인할 수 없습니다.") from error
+    if table == "empty":
+        result = "NO_RESULT"
+    else:
         candidates = []
-        for row in table.find_elements(By.TAG_NAME, "tr")[1:]:
-            columns = row.find_elements(By.TAG_NAME, "td")
-            if len(columns) < 3:
+        for row in table.find_elements(By.TAG_NAME, "tr"):
+            texts = [column.text.strip() for column in row.find_elements(By.TAG_NAME, "td")]
+            if not texts:
                 continue
-            texts = [column.text.strip() for column in columns]
-            has_year = any(text == year for text in texts)
-            has_period = any(text == period for text in texts)
-            result_status = None
-            for text in texts:
-                if "비대상" in text:
-                    result_status = "NON_SUPPORT"
-                    break
-                if text == "대상" or ("대상" in text and "비대상" not in text):
-                    result_status = "SUPPORT"
-            candidates.append((has_year, has_period, result_status))
+            if len(texts) == 1 and "조회된 내역이 없습니다" in texts[0]:
+                continue
+            if len(texts) < 3 or sum(bool(re.fullmatch(r"20\d{2}", text)) for text in texts) != 1:
+                raise PortalFailure("site_unavailable", "공단 결과 표의 연도·주기를 해석할 수 없습니다.")
+            if not any(text in ("상반기", "하반기", "1분기", "2분기", "3분기", "4분기") for text in texts):
+                raise PortalFailure("site_unavailable", "공단 결과 표의 측정주기를 해석할 수 없습니다.")
+            eligible = any(re.fullmatch(r"(?:지원\s*)?대상", value) for value in texts)
+            ineligible = any(re.fullmatch(r"(?:지원\s*)?비대상", value) for value in texts)
+            result_status = "NON_SUPPORT" if ineligible else "SUPPORT" if eligible else None
+            candidates.append((year in texts, period in texts, result_status))
         result = classify_lookup_candidates(candidates)
-    except Exception as error:
-        body_text = driver.find_element(By.TAG_NAME, "body").text
-        if "조회된 내역이 없습니다" in body_text:
-            result = "NO_RESULT"
-        else:
-            print_log(f"조회 결과 판정 실패: {error}")
-            result = "FAIL"
 
     print_log(f"건강디딤돌 결과 조회 판정: {result}")
     return result
@@ -216,11 +342,19 @@ def apply_with_driver(
 
     automation_class = load_legacy_automation()
     automation = automation_class.__new__(automation_class)
-    automation.driver = driver
+    automation.driver = EventFiringWebDriver(driver, PortalInteractionGuard())
     automation.update_progress = print_log
-    driver.get(APPLICATION_URL)
-    automation.before_final_apply = lambda: worker_boundary("journal_guard_before_apply")
-    automation.mark_effect_started = lambda: worker_boundary("effect_started")
+    automation.single_application_session = True
+    reply = worker_boundary("journal_guard_before_apply")
+    if not reply.get("allow"):
+        return {"JOURNAL_REGISTERED": "JOURNAL_REGISTERED_SKIP", "TARGET_STATUS": "TARGET_STATUS_SKIP",
+                "INFO_CHANGED": "APPLICATION_INFO_CHANGED_SKIP"}.get(reply.get("reason"), "GUARD_ERROR")
+    portal_get(driver, APPLICATION_URL)
+    def guarded_worker_boundary(event):
+        check_portal_access(driver)
+        return worker_boundary(event)
+    automation.before_final_apply = lambda: guarded_worker_boundary("journal_guard_before_apply")
+    automation.mark_effect_started = lambda: guarded_worker_boundary("effect_started")
     legacy_result = automation._process_application(
         0,
         re.sub(r"\D", "", str(sanjae or "")),
@@ -233,6 +367,7 @@ def apply_with_driver(
         str(period or "").strip(),
         requested_year,
     )
+    check_portal_access(driver)
     return {
         "OK": "APPLIED",
         "OVER_50": "OVER_50",
@@ -256,10 +391,17 @@ def execute_flow(
     contact_phone,
     year,
     period,
+    lookup_only=False,
 ):
     driver = None
     try:
-        driver = create_driver()
+        configure_portal_urls()
+        try:
+            driver = create_driver()
+        except PortalFailure:
+            raise
+        except Exception as error:
+            raise PortalFailure("local_failure", "로컬 건강디딤돌 브라우저를 시작할 수 없습니다.") from error
 
         lookup_result = lookup_with_driver(
             driver,
@@ -270,7 +412,7 @@ def execute_flow(
             period,
         )
 
-        if lookup_result == "NO_RESULT":
+        if lookup_result == "NO_RESULT" and not lookup_only:
             application_result = apply_with_driver(
                 driver,
                 sanjae,
@@ -293,6 +435,14 @@ def execute_flow(
             "result": lookup_result,
             "stage": "lookup",
         }
+    except PortalFailure:
+        raise
+    except (TimeoutException, WebDriverException) as error:
+        if driver:
+            check_portal_access(driver)
+        kind = "site_unavailable" if isinstance(error, TimeoutException) else "local_failure"
+        detail = f"{type(error).__name__}. {error.msg}" if os.getenv("NATIONAL_SUPPORT_MOCK_ORIGIN") else type(error).__name__
+        raise PortalFailure(kind, f"건강디딤돌 브라우저가 정상 응답을 확인하지 못했습니다. {detail}") from error
     finally:
         if driver:
             try:
@@ -311,6 +461,7 @@ def main():
     parser.add_argument("--contact_phone", required=True)
     parser.add_argument("--period", required=True)
     parser.add_argument("--year", required=True)
+    parser.add_argument("--lookup-only", action="store_true")
     args = parser.parse_args()
 
     try:
@@ -322,11 +473,16 @@ def main():
             args.contact_phone,
             args.year,
             args.period,
+            args.lookup_only,
         )
         print(json.dumps(result, ensure_ascii=False))
+    except PortalFailure as error:
+        print(json.dumps({"status": "ERROR", "message": str(error),
+                          "failure_kind": error.kind, "retry_after": error.retry_after}, ensure_ascii=False))
+        raise SystemExit(1)
     except Exception as error:
         print_log(f"건강디딤돌 통합 자동화 오류: {error}")
-        print(json.dumps({"status": "ERROR", "message": str(error)}, ensure_ascii=False))
+        print(json.dumps({"status": "ERROR", "message": str(error), "failure_kind": "local_failure"}, ensure_ascii=False))
         raise SystemExit(1)
 
 

@@ -1,15 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
 import { checkPermission } from "@/lib/auth/check-permission";
 import { getUser } from "@/lib/auth/get-user";
 import { normalizeContactName } from "@/lib/utils/data-utils";
 import { resolveNationalSupportRepresentative } from "@/lib/national-support/representative";
-import { syncToMasterTables } from "@/lib/sync/master-tables";
 import { hasNationalSupportApplicationInformation, normalizeElevenDigitNumber } from "@/lib/national-support/eligibility";
-import { enqueueAutomationJob, nationalSupportIdempotencyKey } from "@/lib/automation/jobs";
+import { nationalSupportIdempotencyKey } from "@/lib/automation/jobs";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { nationalSupportCompatibilityProjection, readNationalSupportExecutionDecision } from "@/lib/national-support/automation-contract";
+import { readNationalSupportExecutionDecision } from "@/lib/national-support/automation-contract";
 import { matchesNationalSupportTargetKey, NATIONAL_SUPPORT_TARGET_KEY_MISMATCH } from "@/lib/national-support/apply-boundaries";
 
 /**
@@ -51,7 +49,11 @@ export async function POST(request: NextRequest) {
     let jobMode: "apply_if_missing" | "lookup_only" = mode === "apply_if_missing"
       ? mode
       : "lookup_only";
-    const intent = requestedIntent === "direct" ? "direct" as const : "automatic" as const;
+    if (requestedIntent === "automatic") {
+      return NextResponse.json({ error: "자동 조회는 저장된 측정예정일에 따라 예약됩니다.",
+        errorCode: "NATIONAL_SUPPORT_AUTOMATIC_SCHEDULE_ONLY" }, { status: 409 });
+    }
+    const intent = "direct" as const;
 
     // 필수 입력값 검증 (담당자명 및 연락처는 결과 조회 시 필수 항목이 아니므로 제외)
     if (!target_id || !requestedPeriod || !requestedCode || !requestedYear) {
@@ -63,7 +65,7 @@ export async function POST(request: NextRequest) {
 
     const { data: canonicalTarget, error: targetError } = await createAdminClient()
       .from("measurement_target_business")
-      .select("id, code, year, period, representative_name, industrial_accident_number, commencement_number, manager_name, manager_mobile, is_registered")
+      .select("id, code, year, period, representative_name, industrial_accident_number, commencement_number, manager_name, manager_mobile, is_registered, national_support_status")
       .eq("id", target_id).maybeSingle();
     if (targetError) throw targetError;
     if (!canonicalTarget) {
@@ -101,9 +103,6 @@ export async function POST(request: NextRequest) {
       businessInfo?.national_support_representative_name,
       businessInfo?.representative_name || canonicalTarget.representative_name,
     );
-    // 건강디딤돌 신청 대표자는 전용 override일 뿐, master 대표자 projection에
-    // 전달할 값이 아니다. 기존 기본 대표자를 그대로 유지한다.
-    const canonicalRepresentative = businessInfo?.representative_name || canonicalTarget.representative_name || null;
     if (!effectiveRepresentative) {
       return NextResponse.json({ error: "신청 대표자 정보가 없습니다." }, { status: 400 });
     }
@@ -115,6 +114,18 @@ export async function POST(request: NextRequest) {
         { error: "저장된 산재관리번호와 사업개시번호가 각각 정확한 11자리여야 합니다. 상세에서 저장한 뒤 조회해 주세요." },
         { status: 400 },
       );
+    }
+
+    if (jobMode === "apply_if_missing") {
+      const { data: application, error } = await createAdminClient()
+        .from("national_support_application").select("national_support_status,status_source,result")
+        .eq("code", code).eq("year", year).eq("period", period).maybeSingle();
+      if (error) throw error;
+      if (canonicalTarget.national_support_status === "비대상" ||
+          application?.status_source === "confirmed_result" ||
+          application?.result === "SUPPORT" || application?.result === "NON_SUPPORT") {
+        jobMode = "lookup_only";
+      }
     }
 
     if (jobMode === "apply_if_missing" && !hasNationalSupportApplicationInformation({
@@ -129,117 +140,6 @@ export async function POST(request: NextRequest) {
         { status: 400 },
       );
     }
-
-    const supabase = await createClient();
-
-    // Enqueue 직전에도 상태/일지를 다시 읽는다. Worker와 신청 직전에도 재검사한다.
-    const latestDecision = await readNationalSupportExecutionDecision(
-      createAdminClient(), executionTarget, { intent, mode: jobMode },
-    );
-    if (latestDecision.action === "skip") {
-      return NextResponse.json({ success: true, resultCode: latestDecision.resultCode,
-        message: latestDecision.resultCode === "JOURNAL_REGISTERED_SKIP"
-          ? "측정일지가 등록되어 자동 조회·신청을 시작하지 않았습니다."
-          : "거래종료 또는 활성 상태가 아닌 사업장은 조회·신청하지 않습니다." });
-    }
-    jobMode = latestDecision.mode === "apply_if_missing" ? "apply_if_missing" : "lookup_only";
-
-    // 대상 행의 수동 상태와 기존 공단 결과를 확인한다. 중복 실행은 durable lane에서 막는다.
-    const { data: currentPlan, error: selectError } = await supabase
-      .from("measurement_target_business")
-      .select("national_support_status")
-      .eq("id", canonicalTargetId)
-      .single();
-
-    if (selectError) {
-      console.error("대상 사업장 조회 실패:", selectError);
-      return NextResponse.json(
-        { error: "대상 사업장 정보를 찾을 수 없습니다." },
-        { status: 404 }
-      );
-    }
-
-    // target의 수동 상태는 화면 표시용 placeholder일 수 있다. 실제 application
-    // source를 먼저 확인해야 manual_internal 비대상이 조회 job 자체를 막지 않는다.
-    const { data: existingApp, error: appError } = await supabase
-      .from("national_support_application")
-      .select("national_support_status, status_source, application_status, result")
-      .eq("code", code)
-      .eq("year", parseInt(String(year)))
-      .eq("period", period)
-      .maybeSingle();
-    if (appError) throw appError;
-    const hasManualInternalPlaceholder = existingApp?.status_source === "manual_internal";
-
-    // 목록은 측정사업장/측정일지의 국고 상태를 보완해 표시할 수 있습니다.
-    // 화면에서 "대상"으로 확인한 뒤 새로고침을 누른 경우, 대상 사업장 테이블의
-    // 값이 비어 있어도 조회를 허용한다.
-    if (currentPlan.national_support_status === "비대상" && !hasManualInternalPlaceholder &&
-        !(intent === "direct" && jobMode === "lookup_only")) {
-      return NextResponse.json(
-        { error: "국고 지원 비대상 사업장입니다." },
-        { status: 400 }
-      );
-    }
-
-    // 수동 확인 placeholder는 외부 조회의 실제 결과가 아니므로 shortcut으로
-    // 처리하지 않고 lookup job을 enqueue한다. source가 없던 legacy 행은
-    // result/application_status라는 실제 결과 증거가 있을 때만 호환한다.
-    const hasConfirmedExistingResult = existingApp && (
-      existingApp.status_source === "confirmed_result" ||
-      (existingApp.status_source == null && Boolean(existingApp.result || existingApp.application_status))
-    );
-    // 직접 조회는 저장된 과거 판정을 반환하지 않고 현재 공단 결과를 확인한다.
-    if (intent === "direct" && hasConfirmedExistingResult) jobMode = "lookup_only";
-    if (intent !== "direct" && hasConfirmedExistingResult && (existingApp.national_support_status === "대상" || existingApp.national_support_status === "비대상")) {
-      const dbStatus = existingApp.national_support_status;
-
-      // 계획 테이블(measurement_target_business) 즉시 성공 처리 및 상태 업데이트
-      const { error: errTarget } = await supabase
-        .from("measurement_target_business")
-        .update({
-          ...nationalSupportCompatibilityProjection(dbStatus === "대상" ? "SUPPORT" : "NON_SUPPORT"),
-          national_support_status: dbStatus,
-        })
-        .eq("id", canonicalTargetId);
-
-      if (errTarget) {
-        console.error("즉시 동기화 계획 테이블 업데이트 실패:", errTarget);
-      }
-
-      // 마스터 테이블(measurement_business, business_info) 최종 확정 동기화
-      try {
-        const { data: targetBusiness } = await supabase
-          .from("measurement_target_business")
-          .select("business_name")
-          .eq("id", canonicalTargetId)
-          .single();
-        
-        const bName = targetBusiness?.business_name || "미등록 사업장";
-
-        await syncToMasterTables(
-          supabase,
-          code,
-          Number(year),
-          period,
-          bName,
-          canonicalRepresentative,
-          normalizedSanjae,
-          normalizedCommencement,
-          { updateBusinessInfo: false },
-        );
-      } catch (mbErr) {
-        console.error(`즉시 동기화 마스터 테이블 업데이트 중 예외 발생 (code: ${code}):`, mbErr);
-      }
-
-      return NextResponse.json({
-        success: true,
-        message: `기존 건강디딤돌 신청결과(${dbStatus})가 즉시 반영되었습니다.`,
-        instantSync: true,
-        status: dbStatus,
-      });
-    }
-
 
     const jobPayload = {
       target_id: canonicalTargetId,
@@ -256,16 +156,22 @@ export async function POST(request: NextRequest) {
       mode: jobMode,
     };
 
-    const automationJob = await enqueueAutomationJob(createAdminClient(), {
-      jobType: "NATIONAL_SUPPORT",
-      idempotencyKey: nationalSupportIdempotencyKey(
-        jobMode === "apply_if_missing" ? "apply" : "lookup",
-        String(code), year, period, requestId,
-      ),
-      targetKey: `national-support:${canonicalTargetId}`,
-      requestPayload: jobPayload,
-      requestedBy: Number(user.id),
-    });
+    const { data: automationJob, error: enqueueError } = await createAdminClient()
+      .rpc("enqueue_direct_national_support_job", {
+        p_key: nationalSupportIdempotencyKey(jobMode === "apply_if_missing" ? "apply" : "lookup",
+          String(code), year, period, requestId),
+        p_payload: jobPayload,
+        p_requested_by: Number(user.id),
+      });
+    if (enqueueError?.message === "NATIONAL_SUPPORT_PORTAL_PAUSED") {
+      return NextResponse.json({ error: "공단 접근이 중단되었습니다. 관리자 확인 후 조회를 재개할 수 있습니다.",
+        errorCode: enqueueError.message }, { status: 503 });
+    }
+    if (enqueueError?.message === "NATIONAL_SUPPORT_APPLICATION_UNCERTAIN") {
+      return NextResponse.json({ error: "기존 신청의 완료 여부를 먼저 조회해 주세요.",
+        errorCode: enqueueError.message }, { status: 409 });
+    }
+    if (enqueueError) throw enqueueError;
 
     // The target lane may return another user's or a scheduled active job.
     // Neither its identifier nor its payload belongs in this response.

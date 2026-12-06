@@ -18,9 +18,9 @@ export function nationalSupportCompatibilityStatus(code: NationalSupportResultCo
     case "TARGET_STATUS_SKIP":
     case "REPRESENTATIVE_REVIEW_SKIP":
     case "APPLICATION_INFO_CHANGED_SKIP": return "확인대기";
-    case "OVER_50_RECHECK":
+    case "OVER_50_RECHECK": return "비대상대기";
     case "NO_EMPLOYEE_INFO_RECHECK":
-    case "EMPLOYEE_CHECK_FAILED_RECHECK": return "비대상대기";
+    case "EMPLOYEE_CHECK_FAILED_RECHECK": return "확인대기";
     case "APPLIED_WAITING_RESULT": return "신청완료대기";
     case "ALREADY_APPLIED": return "확인대기";
     case "LOOKUP_NO_RESULT": return "조회대기";

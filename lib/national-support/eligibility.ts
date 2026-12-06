@@ -8,6 +8,8 @@ export type NationalSupportLookupInput = {
   period?: string | null;
   national_support_status?: string | null;
   sync_status?: string | null;
+  national_support_automatic_lookup_at?: string | null;
+  national_support_portal_paused?: boolean;
   industrial_accident_number?: string | null;
   commencement_number?: string | null;
   representative_name?: string | null;
@@ -95,12 +97,7 @@ export function hasNationalSupportApplicationInformation(input: NationalSupportL
 export function canRequestNationalSupportLookup(input: NationalSupportLookupInput) {
   if (isAdHocMeasurement(input.period)) return false;
   if ("is_registered" in input && input.is_registered !== "미실시" && input.is_registered !== "실시") return false;
-  if (input.national_support_status === "비대상" && !input.has_actual_measurement_journal) return false;
   if (IN_PROGRESS_STATUSES.has(input.sync_status || "")) return false;
-  if (input.sync_status === "성공" && COMPLETED_STATUSES.has(input.national_support_status || "") &&
-      !input.has_actual_measurement_journal) {
-    return false;
-  }
   return input.national_support_has_lookup_information ?? hasNationalSupportLookupInformation(input);
 }
 
@@ -113,6 +110,8 @@ export function getNationalSupportDisplayStatus(input: NationalSupportLookupInpu
     return input.is_registered === "거래종료" || input.is_registered === "종료" ? "거래종료 · 제외" : "상태 확인 필요";
   }
   if (input.sync_status === "일지 등록 · 제외") return "일지 등록 · 자동 제외";
+  if (input.national_support_portal_paused && input.national_support_automatic_lookup_at) return "공단 접근 중단";
+  if (input.national_support_automatic_lookup_at && !IN_PROGRESS_STATUSES.has(input.sync_status || "")) return "자동 조회 예정";
   switch (input.sync_status) {
     case "신청중":
     case "조회중":
@@ -126,6 +125,7 @@ export function getNationalSupportDisplayStatus(input: NationalSupportLookupInpu
     case "실패":
       return "조회 실패";
     case "확인대기":
+      return "확인 대기";
     case "조회대기":
     case "대기":
       return "조회 대기";

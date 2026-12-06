@@ -88,6 +88,34 @@ export const UserManagement: React.FC = () => {
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [userToDelete, setUserToDelete] = useState<User | null>(null);
 
+  const [portalAccess, setPortalAccess] = useState<{ reason: string; resumeAfter: string | null } | null>(null);
+  const [portalAccessMessage, setPortalAccessMessage] = useState("");
+  const [resumingPortal, setResumingPortal] = useState(false);
+  const readPortalAccess = async () => {
+    const response = await fetch("/api/businesses/national-support/portal", { cache: "no-store" });
+    if (!response.ok) throw new Error("공단 접근 상태를 확인할 수 없습니다.");
+    const state = await response.json();
+    setPortalAccess(state.paused ? state : null);
+  };
+  useEffect(() => { void readPortalAccess().catch(() => undefined); }, []);
+  const resumePortalAccess = async () => {
+    if (!confirm("공단 접근이 중단된 원인을 확인했습니다. 대기 중인 조회를 재개하시겠습니까?")) return;
+    setResumingPortal(true);
+    try {
+      const response = await fetch("/api/businesses/national-support/portal", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ confirm: true }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "공단 접근을 재개할 수 없습니다.");
+      setPortalAccess(null);
+      setPortalAccessMessage("공단 조회를 재개했습니다.");
+    } catch (error) {
+      setPortalAccessMessage(error instanceof Error ? error.message : "공단 접근을 재개할 수 없습니다.");
+    } finally {
+      setResumingPortal(false);
+    }
+  };
+
   // 국고 일괄 조회를 위한 상태 정의
   const [bulkYear, setBulkYear] = useState("2026");
   const [bulkPeriod, setBulkPeriod] = useState("상반기");
@@ -122,11 +150,11 @@ export const UserManagement: React.FC = () => {
 
       const queue = data.queue || [];
       if (queue.length === 0) {
-        alert("해당 년도/주기에 일괄 처리 가능한 미완료 대상 사업장이 없습니다.");
+        alert("해당 년도/주기에 일괄 처리 가능한 조회 가능 사업장 사업장이 없습니다.");
         return;
       }
 
-      const confirmMsg = `${bulkYear}년 ${bulkPeriod} 주기의 미완료 대상 ${queue.length}건에 대해 국고 일괄 조회를 시작하시겠습니까?\n\n(건강디딤돌 신청결과가 디비에 있는 항목은 즉시 반영되고, 매칭 결과가 없으면 백그라운드 크롤러가 구동됩니다)`;
+      const confirmMsg = `${bulkYear}년 ${bulkPeriod} 주기의 조회 가능 사업장 ${queue.length}건에 대해 국고 일괄 조회를 시작하시겠습니까?\n\n(건강디딤돌에 순차적으로 조회하며 신청은 진행하지 않습니다.)`;
       if (!confirm(confirmMsg)) {
         return;
       }
@@ -416,6 +444,22 @@ export const UserManagement: React.FC = () => {
           {success}
         </Alert>
       )}
+
+      {portalAccess && (
+        <Alert variant="warning">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span>
+              건강디딤돌 조회 중단 · {portalAccess.reason}
+              {portalAccess.resumeAfter && " · 재개 가능 시각 " +
+                new Date(portalAccess.resumeAfter).toLocaleString("ko-KR", { timeZone: "Asia/Seoul" }) + " (KST)"}
+            </span>
+            <Button variant="secondary" size="sm" disabled={resumingPortal} onClick={resumePortalAccess}>
+              조회 재개
+            </Button>
+          </div>
+        </Alert>
+      )}
+      {portalAccessMessage && <p role="status" className="text-sm text-text-700">{portalAccessMessage}</p>}
 
       {/* 사용자 목록 카드 */}
       <Card className="p-0 overflow-hidden shadow-sm border-slate-200">

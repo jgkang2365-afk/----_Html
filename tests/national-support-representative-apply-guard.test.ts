@@ -19,9 +19,8 @@ test("Multiple representative review cannot finalize national support status", (
   assert.equal((projected as any).national_support_status, undefined);
 });
 test("Scheduled and direct application paths both gate ambiguous representatives", () => {
-  const scheduler = readFileSync(path.join(process.cwd(),"lib/scheduler/background-tasks.ts"),"utf8");
   const worker = readFileSync(path.join(process.cwd(),"lib/automation/national-support-worker.ts"),"utf8");
-  assert.match(scheduler,/isSingleNationalSupportRepresentative\(representative\) && hasNationalSupportApplicationInformation/);
+  assert.match(worker,/hasNationalSupportApplicationInformation\(\{ \.\.\.target, representative_name: representative \}\)/);
   assert.match(worker,/if \(!isSingleNationalSupportRepresentative\(payload.representative\)\)/);
   assert.match(worker,/REPRESENTATIVE_REVIEW_SKIP/);
 });

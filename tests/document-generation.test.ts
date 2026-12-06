@@ -345,12 +345,13 @@ test("문서 Worker는 Realtime 신호와 6시간 안전 확인을 사용한다"
   assert.doesNotMatch(worker, /taskkill|TerminateProcess|hwp\.exe.*kill|Excel.*kill/i);
 });
 
-test("Node WorkerDaemon은 background_jobs adaptive backoff와 별도 stale watchdog을 사용한다", () => {
+test("Node WorkerDaemon은 background_jobs adaptive backoff를 사용하고 건강디딤돌·문서는 별도 실행한다", () => {
   const source = readFileSync("lib/automation/worker-daemon.ts", "utf8");
   assert.match(source, /background_jobs 전용 작업기/);
   assert.match(source, /문서 생성 Worker와 별도 실행/);
   assert.match(source, /nextWorkerPollingState/);
-  assert.match(source, /NATIONAL_SUPPORT_STALE_WATCHDOG_MS/);
+  assert.match(source, /\.neq\(.job_type., .national_support.\)/);
+  assert.doesNotMatch(source, /runStaleNationalSupportWatchdog/);
   assert.doesNotMatch(source, /setInterval\(\(\) => this\.poll\(\), 5000\)/);
   assert.doesNotMatch(source, /document-worker\/jobs\/claim/);
 });

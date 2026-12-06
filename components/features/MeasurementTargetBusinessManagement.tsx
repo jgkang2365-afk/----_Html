@@ -105,6 +105,8 @@ interface BusinessEntry {
     is_registered_text: string | null; // '실시', '미실시', '거래종료'
     national_support_status: string | null; // 국고
     sync_status?: string | null;
+    national_support_automatic_lookup_at?: string | null;
+    national_support_portal_paused?: boolean;
     sync_error_message?: string | null;
     sanjae?: string;
     commencement?: string;
@@ -523,11 +525,11 @@ export const MeasurementTargetBusinessManagement: React.FC = () => {
         }));
 
         if (targets.length === 0) {
-            alert("일괄 조회할 수 있는 미완료 대상 사업장이 없습니다. (필수 정보 입력 상태 및 조회 완료 여부를 확인해주세요)");
+            alert("일괄 조회할 수 있는 사업장이 없습니다. 필수 정보와 진행 상태를 확인해 주세요.");
             return;
         }
 
-        const confirmMsg = `현재 목록의 미완료 대상 ${targets.length}건에 대해 국고 일괄 조회를 시작하시겠습니까?\n\n(건강디딤돌 신청결과가 디비에 있는 항목은 즉시 반영되고, 매칭 결과가 없으면 백그라운드 크롤러가 구동됩니다)`;
+        const confirmMsg = `현재 목록의 조회 가능 사업장 ${targets.length}건에 대해 국고 일괄 조회를 시작하시겠습니까?\n\n(건강디딤돌에 순차적으로 조회하며 신청은 진행하지 않습니다.)`;
         if (!confirm(confirmMsg)) {
             return;
         }
@@ -1087,46 +1089,7 @@ export const MeasurementTargetBusinessManagement: React.FC = () => {
             const createResult = await response.json();
             if (!response.ok) throw new Error(createResult.error || "등록에 실패했습니다.");
 
-            let completionMessage = "사업장 등록이 완료되었습니다.";
-            if (createResult.nationalSupportFollowUp?.eligible && createResult.data?.id) {
-                try {
-                    const followUpResponse = await fetch("/api/businesses/national-support/apply", {
-                        method: "POST",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({
-                            target_id: createResult.data.id,
-                            intent: "automatic",
-                            sanjae: addForm.sanjae,
-                            commencement: addForm.commencement,
-                            representative: addForm.national_support_representative_name || addForm.representative_name,
-                            contact_name: addForm.manager_name || "",
-                            contact_phone: addForm.manager_mobile || "",
-                            period: addForm.period,
-                            code: addForm.code,
-                            year: addForm.year,
-                            mode: createResult.nationalSupportFollowUp.mode || "lookup_only",
-                        }),
-                    });
-                    const followUpResult = await followUpResponse.json();
-                    if (!followUpResponse.ok) {
-                        throw new Error(followUpResult.error || "건강디딤돌 처리 요청 실패");
-                    }
-                    if (typeof followUpResult.jobId === "string") {
-                        watchNationalSupportJob(followUpResult.jobId, {
-                            id: createResult.data.id, code: createResult.data.code, year: Number(createResult.data.year), period: createResult.data.period,
-                        });
-                    }
-                    completionMessage += nationalSupportApplyOutcome(followUpResult) === "excluded"
-                        ? `\n${followUpResult.message || "정책 조건에 따라 처리하지 않았습니다."}`
-                        : `\n${followUpResult.message || "건강디딤돌 결과조회가 시작되었습니다."}`;
-                } catch (followUpError) {
-                    completionMessage += `\n건강디딤돌 처리 요청은 실패했습니다. 목록의 조회 버튼으로 재시도할 수 있습니다.\n사유: ${followUpError instanceof Error ? followUpError.message : String(followUpError)}`;
-                }
-            } else if (!addForm.period?.includes("(수시)")) {
-                completionMessage += "\n건강디딤돌 정보가 부족하여 사업장만 등록했습니다.";
-            }
-
-            alert(completionMessage);
+            alert("사업장 등록이 완료되었습니다.");
             closeAddModal();
             fetchData();
 
@@ -1702,7 +1665,7 @@ export const MeasurementTargetBusinessManagement: React.FC = () => {
         }
     };
 
-    const handleCheckResult = async (item: BusinessEntry) => {
+    const handleCheckResult = async (item: BusinessEntry, mode: "lookup_only" | "apply_if_missing" = "lookup_only") => {
         if (item.period && item.period.includes("(수시)")) {
             alert("수시 주기는 건강디딤돌 지원 대상이 아닙니다.");
             return;
@@ -1740,14 +1703,7 @@ export const MeasurementTargetBusinessManagement: React.FC = () => {
                     period: item.period,
                     code: item.code,
                     year: item.year,
-                    mode: hasNationalSupportApplicationInformation({
-                        ...item,
-                        industrial_accident_number: sanjaeVal,
-                        commencement_number: commencementVal,
-                        representative_name: representativeVal,
-                        manager_name: item.manager_name,
-                        manager_mobile: item.manager_mobile,
-                    }) ? "apply_if_missing" : "lookup_only",
+                    mode,
                 })
             });
 
@@ -2322,7 +2278,7 @@ export const MeasurementTargetBusinessManagement: React.FC = () => {
                                         </select>
                                     </div>
                                 <div className="text-center text-xs px-1 flex items-center justify-center gap-1.5">
-                                    <span className={
+                                    <span title={item.sync_error_message || undefined} className={
                                         item.sync_status === "성공" && item.national_support_status === "대상"
                                             ? "text-green-600 font-semibold"
                                             : item.sync_status === "비대상대기"
@@ -2357,7 +2313,8 @@ export const MeasurementTargetBusinessManagement: React.FC = () => {
                                                 handleCheckResult(item);
                                             }}
                                             className="p-0.5 hover:bg-slate-200 rounded text-blue-500 font-bold"
-                                            title="공단 결과 확인 및 DB 반영 조회 실행"
+                                            title="건강디딤돌 조회"
+                                            aria-label="건강디딤돌 조회"
                                             disabled={item.sync_status === "신청중" || item.sync_status === "조회중"}
                                         >
                                             ⟳
@@ -2564,7 +2521,18 @@ export const MeasurementTargetBusinessManagement: React.FC = () => {
                         <Button className="bg-red-600 hover:bg-red-700 text-white" onClick={handleDelete}>
                             삭제
                         </Button>
-                        <div className="flex gap-2">
+                        <div className="flex flex-wrap items-center justify-end gap-2">
+                            {editingItem && !editingItem.has_actual_measurement_journal &&
+                                !editingItem.national_support_status &&
+                                !["수동확인필요", "확인대기", "신청완료대기", "비대상대기"].includes(editingItem.sync_status || "") &&
+                                hasNationalSupportApplicationInformation(editingItem) &&
+                                canRequestNationalSupportLookup(editingItem) && (
+                                    <Button variant="secondary" onClick={() => {
+                                        if (confirm(editingItem.business_name + "의 저장된 정보로 조회하고, 신청 내역이 없으면 신청하시겠습니까?")) {
+                                            void handleCheckResult(editingItem, "apply_if_missing");
+                                        }
+                                    }}>건강디딤돌 신청</Button>
+                                )}
                             <Button variant="secondary" onClick={closeEditModal}>취소</Button>
                             <Button variant="primary" onClick={handleSaveEdit}>저장</Button>
                         </div>

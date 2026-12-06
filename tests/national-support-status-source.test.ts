@@ -24,14 +24,13 @@ test("수동 상태는 confirmed 결과에도 현재 내부 상태 원천으로 
   assert.doesNotMatch(manual, /application_status\s*=\s*EXCLUDED\.|result\s*=\s*EXCLUDED\.|representative_name\s*=\s*EXCLUDED\./);
 });
 
-test("apply shortcut은 confirmed 결과 또는 legacy 실제 결과 증거에만 허용한다", () => {
+test("명시적 신청은 확정 원천이 있으면 조회 전용으로 제한하고 실제 재조회가 가능하다", () => {
   const route = read("app/api/businesses/national-support/apply/route.ts");
-  assert.match(route, /national_support_status, status_source, application_status, result/);
-  assert.match(route, /existingApp\.status_source === "confirmed_result"/);
-  assert.match(route, /hasManualInternalPlaceholder/);
-  assert.match(route, /currentPlan\.national_support_status === "비대상" && !hasManualInternalPlaceholder/);
-  assert.match(route, /existingApp\.status_source == null && Boolean\(existingApp\.result \|\| existingApp\.application_status\)/);
-  assert.match(route, /hasConfirmedExistingResult/);
+  assert.match(route, /application\?\.status_source === "confirmed_result"/);
+  assert.match(route, /application\?\.result === "SUPPORT" \|\| application\?\.result === "NON_SUPPORT"/);
+  assert.match(route, /jobMode = "lookup_only"/);
+  assert.match(route, /enqueue_direct_national_support_job/);
+  assert.doesNotMatch(route, /instantSync: true/);
 });
 
 test("업로드와 명시적 결과 등록/수정은 실제 확정 원천으로 저장한다", () => {

@@ -1046,10 +1046,11 @@ class HealthProgramAutomation:
             self.update_progress("  -> 신청 완료 응답을 명확히 확인하지 못했습니다.")
             return "APPLY_RESULT_UNKNOWN"
 
-        self.driver.get(url)
-        WebDriverWait(self.driver, 20).until(
-            EC.element_to_be_clickable((By.XPATH, '//*[@id="contents"]/header/div[2]/button'))
-        )
+        if not getattr(self, "single_application_session", False):
+            self.driver.get(url)
+            WebDriverWait(self.driver, 20).until(
+                EC.element_to_be_clickable((By.XPATH, '//*[@id="contents"]/header/div[2]/button'))
+            )
         return "OK"
     
     def check_result(self, year, half):

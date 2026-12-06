@@ -67,8 +67,8 @@ test("Production canonical journal key and compatibility projection are fixed", 
   assert.equal(nationalSupportCompatibilityStatus("SUPPORT"), "성공");
   assert.equal(nationalSupportCompatibilityStatus("NON_SUPPORT"), "성공");
   assert.equal(nationalSupportCompatibilityStatus("OVER_50_RECHECK"), "비대상대기");
-  assert.equal(nationalSupportCompatibilityStatus("NO_EMPLOYEE_INFO_RECHECK"), "비대상대기");
-  assert.equal(nationalSupportCompatibilityStatus("EMPLOYEE_CHECK_FAILED_RECHECK"), "비대상대기");
+  assert.equal(nationalSupportCompatibilityStatus("NO_EMPLOYEE_INFO_RECHECK"), "확인대기");
+  assert.equal(nationalSupportCompatibilityStatus("EMPLOYEE_CHECK_FAILED_RECHECK"), "확인대기");
   assert.equal(nationalSupportCompatibilityStatus("APPLIED_WAITING_RESULT"), "신청완료대기");
   assert.equal(nationalSupportCompatibilityStatus("ALREADY_APPLIED"), "확인대기");
   assert.equal(nationalSupportCompatibilityStatus("APPLICATION_UNCERTAIN"), "수동확인필요");
@@ -219,11 +219,11 @@ test("Guard2 distinguishes a registered journal from a database/protocol error",
 
 test("Health effect marker becomes uncertain only after durable marker success", () => {
   const worker = fs.readFileSync(path.join(process.cwd(), "lib/automation/local-automation-worker.ts"), "utf8");
-  const marker = worker.indexOf("effect_started_at: new Date().toISOString()");
+  const marker = worker.indexOf("rpc(\"mark_national_support_effect_started\"");
   const assignment = worker.indexOf("effectStarted = true", marker);
   assert.ok(marker >= 0);
   assert.ok(assignment > marker);
-  assert.match(worker, /uncertain \? "CONFIRM_REQUIRED" : "FAILED"/);
+  assert.match(worker, /effectStarted \? "CONFIRM_REQUIRED" : "FAILED"/);
 });
 
 test("Health marker failure is a pre-effect FAILED terminal", () => {
@@ -336,7 +336,7 @@ test("generic DELETE는 MES만 취소하고 문서·건강디딤돌은 명시 �
   assert.match(deletion, /\.eq\("job_type", "MES_SYNC"\)\.eq\("status", "RUNNING"\)/);
 });
 
-test("17시 Health scheduler는 id ASC keyset으로 모든 페이지를 처리하고 MES slot은 고정된다", async () => {
+test("기존 Health 전수 생산자는 없고 MES slot과 페이지 도우미는 보존된다", async () => {
   const source = fs.readFileSync(path.join(process.cwd(), "lib/scheduler/background-tasks.ts"), "utf8");
   const pages: number[] = [];
   const visited: number[] = [];
@@ -348,15 +348,14 @@ test("17시 Health scheduler는 id ASC keyset으로 모든 페이지를 처리�
   assert.deepEqual(pages, [0, 500, 1000]);
   assert.equal(visited.length, 1101);
   assert.equal(new Set(visited).size, 1101);
-  assert.match(source, /\.gt\('id', lastId\)\.order\('id', \{ ascending: true \}\)\.limit\(limit\)/);
-  assert.match(source, /forEachAscendingIdPage\(pageSize/);
+  assert.doesNotMatch(source, /scheduled_lookup|enqueueDailyNationalSupportChecks|0 17 \* \* \*/);
   for (const slot of ["11:30", "12:00", "14:00"]) {
     assert.match(source, new RegExp(`runMesDownloadScript\\('${slot}'\\)`));
   }
   assert.doesNotMatch(source, /toLocaleTimeString\('en-GB'/);
 });
 
-test("17시 페이지 안의 한 대상 enqueue 실패는 다음 대상과 다음 페이지를 막지 않는다", async () => {
+test("페이지 도우미는 한 항목 실패 이후에도 남은 행을 처리한다", async () => {
   const visited: number[] = [];
   const failed: number[] = [];
   await forEachAscendingIdPage(2,
@@ -417,7 +416,7 @@ test("건강디딤돌 종료와 호환 표시값은 소유권 경계에서 원�
   assert.match(terminal, /ON CONFLICT \(code, year, period\) DO UPDATE/);
   assert.match(terminal, /UPDATE public\.measurement_journal SET national_support_status/);
   assert.match(followup, /INSERT INTO public\.automation_jobs/);
-  assert.match(worker, /rpc\("complete_national_support_automation_job"/);
+  assert.match(worker, /rpc\("complete_national_support_portal_job"/);
   assert.match(worker, /rpc\("complete_automation_job_with_followup"/);
   assert.doesNotMatch(worker, /projectCompatibility|projectFailure/);
 });
@@ -430,8 +429,8 @@ test("건강디딤돌 완료 projection은 신청 대표자를 기본 대표자 
     path.join(process.cwd(), "app/api/businesses/national-support/apply/route.ts"), "utf8",
   );
   const worker = fs.readFileSync(path.join(process.cwd(), "lib/automation/local-automation-worker.ts"), "utf8");
-  assert.match(applyRoute, /const canonicalRepresentative = businessInfo\?\.representative_name \|\| canonicalTarget\.representative_name \|\| null/);
-  assert.match(applyRoute, /bName,\s*canonicalRepresentative,/);
+  assert.match(applyRoute, /representative: effectiveRepresentative/);
+  assert.doesNotMatch(applyRoute, /syncToMasterTables/);
   assert.match(worker, /businessInfo\?\.representative_name \|\| target\?\.representative_name \|\| null/);
   assert.match(representativeMigration, /representative_name=EXCLUDED\.representative_name/);
 });

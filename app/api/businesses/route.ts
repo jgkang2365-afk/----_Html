@@ -335,6 +335,22 @@ export async function GET(request: NextRequest) {
       });
     }
 
+    const supportAdmin = createAdminClient();
+    const automaticLookupDates = new Map<string, string>();
+    const { data: portalGate, error: portalGateError } = await supportAdmin.from("national_support_portal_gate")
+      .select("paused_reason").maybeSingle();
+    if (portalGateError) throw portalGateError;
+    for (let offset = 0; offset < targetIds.length; offset += 100) {
+      const { data: reservations, error: reservationError } = await supportAdmin.from("automation_jobs")
+        .select("available_at,target_id:request_payload->>target_id").eq("job_type", "NATIONAL_SUPPORT")
+        .eq("status", "PENDING").eq("request_payload->>schedule", "d2")
+        .in("request_payload->>target_id", targetIds.slice(offset, offset + 100).map(String));
+      if (reservationError) throw reservationError;
+      for (const reservation of reservations || []) {
+        automaticLookupDates.set(String(reservation.target_id), reservation.available_at);
+      }
+    }
+
     // 4. 데이터 병합
     const laborOfficeDirectory = await loadLaborOfficeDirectory(supabase);
     const result = businesses.map((item: any) => {
@@ -416,6 +432,8 @@ export async function GET(request: NextRequest) {
         national_unpaid_count: nationalCount, // 국고 미수 (Calculated)
         unpaid_details: filteredDetails, // Filtered details
         has_actual_measurement_journal: hasActualMeasurementJournal,
+        national_support_automatic_lookup_at: hasActualMeasurementJournal ? null : automaticLookupDates.get(String(item.id)) ?? null,
+        national_support_portal_paused: Boolean(portalGate?.paused_reason),
         national_support_has_lookup_information: hasNationalSupportLookupInformation(nationalSupportInfo),
         national_support_has_application_information: hasNationalSupportApplicationInformation(nationalSupportInfo),
         // 지정지청은 소재지지청을 기존 production 4분류 규칙으로 파생한다.
@@ -1567,11 +1585,6 @@ export async function POST(request: NextRequest) {
       geocodeMessage: geocodeResult?.geocoding_error || undefined,
       documentGenerationEnabled: true,
       documentGenerationJobId: null,
-      nationalSupportFollowUp: {
-        eligible: initialSupportState.shouldQueueLookup,
-        mode: initialSupportState.shouldAutoApply ? "apply_if_missing" : "lookup_only",
-        status: initialSupportState.syncStatus,
-      },
     });
   } catch (error: any) {
     console.error("POST API Critical Error:", error);
