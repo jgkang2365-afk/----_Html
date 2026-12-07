@@ -4,7 +4,7 @@ import { fetchAutomationJob, subscribeAutomationJob } from "@/lib/automation/job
 import type { AutomationJob } from "@/lib/automation/jobs";
 import RemoteJobProgressDialog, { type RemoteJobProgressDetail, type RemoteJobProgressView } from "@/components/features/RemoteJobProgressDialog";
 
-type Props = { jobId: string; title: string; processingMessage: string; nationalSupport?: boolean; mes?: boolean; visible?: boolean; onClose: () => void; onTerminal?: () => void; observedJob?: { job: AutomationJob | null; error: string | null }; onCancel?: () => void | Promise<void>; cancelLabel?: string; cancelDisabled?: boolean };
+type Props = { jobId: string; title: string; processingMessage: string; notice?: string; nationalSupport?: boolean; mes?: boolean; visible?: boolean; onClose: () => void; onTerminal?: () => void; observedJob?: { job: AutomationJob | null; error: string | null }; onCancel?: () => void | Promise<void>; cancelLabel?: string; cancelDisabled?: boolean };
 export const AUTOMATION_TERMINAL_STATUSES = new Set(["COMPLETED", "FAILED", "CANCELLED", "CONFIRM_REQUIRED"]);
 export const AUTOMATION_PROGRESS_FALLBACK_POLL_MS = 5000;
 export type AutomationProgressView = RemoteJobProgressView;
@@ -171,5 +171,5 @@ export default function AutomationProgressModal(props: Props) {
       else props.onClose();
     } else props.onClose();
   };
-  return props.visible === false ? null : <RemoteJobProgressDialog title={props.title} view={view} running={running} onClose={handleClose} onCancel={cancelAction} cancelLabel={props.cancelLabel} cancelPending={props.cancelDisabled || job?.status === "CANCEL_REQUESTED"} details={props.nationalSupport || props.mes ? mesProgressDetails(job) : []} />;
+  return props.visible === false ? null : <RemoteJobProgressDialog title={props.title} view={props.notice ? { ...view, detail: `${props.notice} ${view.detail}` } : view} running={running} onClose={handleClose} onCancel={cancelAction} cancelLabel={props.cancelLabel} cancelPending={props.cancelDisabled || job?.status === "CANCEL_REQUESTED"} details={props.nationalSupport || props.mes ? mesProgressDetails(job) : []} />;
 }

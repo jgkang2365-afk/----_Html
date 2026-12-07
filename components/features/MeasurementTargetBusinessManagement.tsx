@@ -106,6 +106,7 @@ interface BusinessEntry {
     national_support_status: string | null; // 국고
     sync_status?: string | null;
     national_support_automatic_lookup_at?: string | null;
+    national_support_manual_reset_at?: string | null;
     national_support_portal_paused?: boolean;
     sync_error_message?: string | null;
     sanjae?: string;
@@ -336,6 +337,7 @@ export const MeasurementTargetBusinessManagement: React.FC = () => {
     const [nationalSupportJob, setNationalSupportJob] = useState<{
         id: string;
         applying: boolean;
+        lookupOnlyMessage?: string;
         job: AutomationJob | null;
         error: string | null;
     } | null>(null);
@@ -1619,7 +1621,7 @@ export const MeasurementTargetBusinessManagement: React.FC = () => {
                 measurementDays,
             );
             const manualNationalSupportStatus = resolveManualNationalSupportStatus(editManualNationalSupportIntent);
-            if (Object.keys(updatesToSave).length === 0 && !manualNationalSupportStatus) {
+            if (Object.keys(updatesToSave).length === 0 && manualNationalSupportStatus === undefined) {
                 closeEditModal();
                 return;
             }
@@ -1632,7 +1634,7 @@ export const MeasurementTargetBusinessManagement: React.FC = () => {
                     editingItem,
                 );
             }
-            if (manualNationalSupportStatus) {
+            if (manualNationalSupportStatus !== undefined) {
                 manualNationalSupportStatusAttempted = true;
                 const manualResponse = await fetch("/api/businesses/national-support/manual-status", {
                     method: "PATCH",
@@ -1642,12 +1644,12 @@ export const MeasurementTargetBusinessManagement: React.FC = () => {
                         code: editingItem.code,
                         year: editingItem.year,
                         period: editingItem.period,
-                        national_support_status: manualNationalSupportStatus,
+                        national_support_status: manualNationalSupportStatus ?? "RESET",
                     }),
                 });
+                const manualResult = await manualResponse.json().catch(() => ({}));
                 if (!manualResponse.ok) {
-                    const errData = await manualResponse.json().catch(() => ({}));
-                    throw new Error(errData.error || "국고지원 수동 확정에 실패했습니다.");
+                    throw new Error(manualResult.error || "국고지원 수동 수정에 실패했습니다.");
                 }
                 void refreshNationalSupportTarget(editingItem);
             }
@@ -1665,7 +1667,7 @@ export const MeasurementTargetBusinessManagement: React.FC = () => {
         }
     };
 
-    const handleCheckResult = async (item: BusinessEntry, mode: "lookup_only" | "apply_if_missing" = "lookup_only") => {
+    const handleCheckResult = async (item: BusinessEntry) => {
         if (item.period && item.period.includes("(수시)")) {
             alert("수시 주기는 건강디딤돌 지원 대상이 아닙니다.");
             return;
@@ -1703,7 +1705,7 @@ export const MeasurementTargetBusinessManagement: React.FC = () => {
                     period: item.period,
                     code: item.code,
                     year: item.year,
-                    mode,
+                    mode: "apply_if_missing",
                 })
             });
 
@@ -1721,7 +1723,13 @@ export const MeasurementTargetBusinessManagement: React.FC = () => {
                 alert(resData.message || "건강디딤돌 신청결과가 즉시 반영되었습니다.");
             } else {
                 if (typeof resData.jobId === "string") {
-                    setNationalSupportJob({ id: resData.jobId, job: null, error: null, applying: resData.mode === "apply_if_missing" });
+                    setNationalSupportJob({
+                        id: resData.jobId,
+                        job: null,
+                        error: null,
+                        applying: resData.mode === "apply_if_missing",
+                        lookupOnlyMessage: resData.lookupOnlyMessage,
+                    });
                     watchNationalSupportJob(resData.jobId, item);
                 } else {
                     void refreshNationalSupportTarget(item);
@@ -1952,7 +1960,7 @@ export const MeasurementTargetBusinessManagement: React.FC = () => {
 
     return (
         <>
-        {nationalSupportJob && <AutomationProgressModal jobId={nationalSupportJob.id} title="건강디딤돌 작업을 처리하고 있습니다" processingMessage={nationalSupportJob.applying ? "깡통컴에서 건강디딤돌 조회·신청을 처리 중입니다" : "깡통컴에서 건강디딤돌 조회를 처리 중입니다"} nationalSupport observedJob={nationalSupportJob} onClose={() => setNationalSupportJob(null)} />}
+        {nationalSupportJob && <AutomationProgressModal jobId={nationalSupportJob.id} title="건강디딤돌 작업을 처리하고 있습니다" processingMessage={nationalSupportJob.applying ? "깡통컴에서 건강디딤돌 조회·신청을 처리 중입니다" : "깡통컴에서 건강디딤돌 조회를 처리 중입니다"} nationalSupport notice={nationalSupportJob.lookupOnlyMessage} observedJob={nationalSupportJob} onClose={() => setNationalSupportJob(null)} />}
         <div className="w-full min-w-0 max-w-full p-2 sm:p-4">
             {/* Sticky Container for Filter & Table Header */}
             <div className="sm:sticky sm:top-16 lg:top-[113px] z-40 space-y-4 bg-gray-50/95 backdrop-blur">
@@ -2529,7 +2537,7 @@ export const MeasurementTargetBusinessManagement: React.FC = () => {
                                 canRequestNationalSupportLookup(editingItem) && (
                                     <Button variant="secondary" onClick={() => {
                                         if (confirm(editingItem.business_name + "의 저장된 정보로 조회하고, 신청 내역이 없으면 신청하시겠습니까?")) {
-                                            void handleCheckResult(editingItem, "apply_if_missing");
+                                            void handleCheckResult(editingItem);
                                         }
                                     }}>건강디딤돌 신청</Button>
                                 )}

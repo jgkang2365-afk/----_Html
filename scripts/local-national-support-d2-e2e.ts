@@ -323,6 +323,96 @@ async function run() {
     stop(worker);
   }
 
+  async function verifyManualClear(administratorCookie: string, ordinaryCookie: string) {
+    const route = "/api/businesses/national-support";
+    const row = await target(0, null, true, true);
+    const official = await target(1, null, true, true);
+    const missingContact = await target(2, null);
+    for (const cookie of [ordinaryCookie, administratorCookie]) {
+      const blocked = await request(route + "/apply", { ...row, mode: "apply_if_missing" }, cookie);
+      assert.equal(blocked.result.resultCode, "CONFIRMED_SKIP");
+      assert.equal(blocked.result.jobId, undefined);
+      const bulk = await request(route + "/status-summary?year=" + year + "&period=" + encodeURIComponent(period), undefined, cookie);
+      assert.equal(bulk.status, 200);
+      assert.ok(!bulk.result.queue.some((item: { id: number }) => item.id === row.id || item.id === official.id));
+    }
+    assert.equal(navigations, 0);
+    assert.equal(assertDb(await db.from("automation_jobs").select("id").eq("request_payload->>code", row.code)).length, 0);
+
+    const reset = await request(route + "/manual-status", { ...official, national_support_status: "대상" }, administratorCookie, "PATCH");
+    assert.equal(reset.result.data.national_support_status, "대상");
+    assertDb(await db.from("national_support_application").update({
+      status_source: "confirmed_result", national_support_status: "대상", result: "지원", application_status: "○",
+    }).eq("code", official.code).eq("year", year).eq("period", period));
+    const adminClear = await request(route + "/manual-status", { ...official, national_support_status: "RESET" }, administratorCookie, "PATCH");
+    assert.equal(adminClear.result.data.national_support_status, null);
+    const officialMode = await request(route + "/apply", { ...official, mode: "apply_if_missing" }, ordinaryCookie);
+    assert.equal(officialMode.result.mode, "lookup_only");
+    assert.match(officialMode.result.lookupOnlyMessage, /기존 신청 또는 처리 이력/);
+    const missingMode = await request(route + "/apply", { ...missingContact, mode: "apply_if_missing" }, ordinaryCookie);
+    assert.equal(missingMode.result.mode, "lookup_only");
+    assert.match(missingMode.result.lookupOnlyMessage, /담당자명/);
+    assertDb(await db.from("automation_jobs").update({ status: "CANCELLED" })
+      .in("id", [officialMode.result.jobId, missingMode.result.jobId]));
+
+    await new Promise<void>((resolve, reject) => {
+      const browser = spawn("python", ["-B", "scripts/local-national-support-manual-clear-browser.py"], {
+        env: { ...localEnv, PYTHONUTF8: "1" }, stdio: ["pipe", "pipe", "pipe"], windowsHide: true,
+        detached: process.platform !== "win32",
+      });
+      children.add(browser);
+      browser.stdout?.on("data", (chunk: Buffer) => process.stdout.write(chunk.toString()));
+      browser.stderr?.on("data", (chunk: Buffer) => process.stderr.write(chunk.toString()));
+      browser.stdin?.end(JSON.stringify({ cookie: ordinaryCookie, code: row.code, year, period }));
+      browser.on("error", reject);
+      browser.on("exit", code => code === 0 ? resolve() : reject(new Error("Manual clear browser failed")));
+    });
+
+    const current = assertDb(await db.from("measurement_target_business")
+      .select("national_support_status, national_support_manual_reset_at").eq("id", row.id).single());
+    assert.equal(current.national_support_status, null);
+    assert.ok(current.national_support_manual_reset_at);
+    const application = assertDb(await db.from("national_support_application")
+      .select("national_support_status,status_source,result,application_status").eq("code", row.code).eq("year", year).eq("period", period).single());
+    assert.deepEqual(application, { national_support_status: null, status_source: null, result: null, application_status: null });
+    const job = assertDb(await db.from("automation_jobs").select("id,request_payload,portal_started_at")
+      .eq("request_payload->>code", row.code).single());
+    assert.equal(job.request_payload.intent, "direct");
+    assert.equal(job.request_payload.mode, "apply_if_missing");
+    assert.equal(job.request_payload.schedule, undefined);
+    assert.equal(job.request_payload.year, year);
+    assert.equal(job.request_payload.period, period);
+    assert.equal(job.portal_started_at, null);
+    assert.equal(navigations, 0);
+
+    mode = "apply";
+    const worker = newWorker();
+    const applied = await terminal({ job: job.id });
+    assert.equal(applied.result_code, "APPLIED_WAITING_RESULT", applied.error_message || "");
+    assert.ok(applied.portal_started_at && applied.effect_started_at && applied.effect_confirmed_at);
+    const appliedTarget = assertDb(await db.from("measurement_target_business")
+      .select("sync_status,national_support_status").eq("id", row.id).single());
+    assert.deepEqual(appliedTarget, { sync_status: "신청완료대기", national_support_status: null });
+    assert.equal(navigations, 1);
+    assert.equal(submittedLookups, 1);
+    assert.equal(applications, 1);
+    assert.equal(submittedApplications, 1);
+    const followup = assertDb(await db.from("automation_jobs").select("id,status,request_payload")
+      .eq("request_payload->>code", row.code).eq("request_payload->>mode", "final_lookup").single());
+    assert.equal(followup.request_payload.effect_started, true);
+    assert.equal(followup.status, "PENDING");
+    const whilePending = await request(route + "/apply", { ...row, mode: "apply_if_missing" }, administratorCookie);
+    assert.equal(whilePending.result.errorCode, "NATIONAL_SUPPORT_ALREADY_RUNNING");
+    // Cancel only the fixture's pending follow-up to exercise the completed-effect guard.
+    assertDb(await db.from("automation_jobs").update({ status: "CANCELLED" }).eq("id", followup.id));
+    const duplicate = await request(route + "/apply", { ...row, mode: "apply_if_missing" }, administratorCookie);
+    assert.equal(duplicate.result.mode, "lookup_only");
+    assert.match(duplicate.result.lookupOnlyMessage, /기존 신청 또는 처리 이력/);
+    assertDb(await db.from("automation_jobs").update({ status: "CANCELLED" }).eq("id", duplicate.result.jobId));
+    stop(worker);
+    console.log("수동 해제 브라우저 → API → Supabase → Windows Worker → 모의 신청 1회 PASS");
+  }
+
   const day = kstDay(1);
   try {
     await until("Next test server did not start", async () => {
@@ -331,6 +421,10 @@ async function run() {
     });
     const administratorCookie = await login(admin.name);
     const ordinaryCookie = await login(ordinary.name);
+    if (process.argv.includes("--manual-clear")) {
+      await verifyManualClear(administratorCookie, ordinaryCookie);
+      return;
+    }
     if (process.argv.includes("--new-business")) {
       await verifyNewBusinessRegistrations(administratorCookie, ordinaryCookie);
       return;
@@ -350,9 +444,9 @@ async function run() {
       return;
     }
     const a = await target(0, day);
-    const b = await target(1, null, true);
+    const b = await target(1, null);
     const c = await target(2, null);
-    const d = await target(3, null, true);
+    const d = await target(3, null);
     const listed = await request("/api/businesses?year=" + year + "&period=" + encodeURIComponent(period),
       undefined, administratorCookie);
     assert.equal(listed.status, 200, JSON.stringify(listed.result));
@@ -374,6 +468,8 @@ async function run() {
     const gate = assertDb(await db.from("national_support_portal_gate").select("next_start_at").single());
     assert.ok(Date.parse(gate.next_start_at) - Date.now() > 45_000);
     mode = "restricted";
+    const excluded = await request(route + "/apply", a, ordinaryCookie);
+    assert.equal(excluded.result.resultCode, "CONFIRMED_SKIP");
     const first = await request(route + "/apply", b, ordinaryCookie);
     const second = await request(route + "/apply", c, administratorCookie);
     assert.equal(first.status, 200, JSON.stringify(first.result));
@@ -406,9 +502,6 @@ async function run() {
     assert.equal(navigations, 3);
     assert.equal(submittedLookups, 2);
     assert.equal(applications, 0, "Direct lookup must not open the application form");
-    const confirmed = assertDb(await db.from("measurement_target_business")
-      .select("national_support_status,sync_status").eq("id", b.id).single());
-    assert.deepEqual(confirmed, { national_support_status: "비대상", sync_status: "수동확정" });
     mode = "apply";
     assertDb(await db.from("national_support_portal_gate").update({ next_start_at: null }).eq("singleton", true));
     const e = await target(4, day, false, true);

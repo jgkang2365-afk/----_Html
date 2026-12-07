@@ -96,16 +96,16 @@ test("정기 측정의 조회 정보가 완성되면 미확인 상태에서도 �
   assert.equal(getNationalSupportDisplayStatus(input), "조회 대기");
 });
 
-test("확정 대상·비대상의 직접 재조회는 허용하며 수시와 실행 중은 제외한다", () => {
+test("확정 대상·비대상, 수시, 실행 중은 직접 및 일괄 조회에서 제외한다", () => {
   const ready = {
     industrial_accident_number: "30713637746",
     commencement_number: "92515679367",
     representative_name: "홍길동",
   };
   assert.equal(canRequestNationalSupportLookup({ ...ready, period: "하반기(수시)" }), false);
-  assert.equal(canRequestNationalSupportLookup({ ...ready, period: "하반기", national_support_status: "비대상" }), true);
+  assert.equal(canRequestNationalSupportLookup({ ...ready, period: "하반기", national_support_status: "비대상" }), false);
   assert.equal(canRequestNationalSupportLookup({ ...ready, period: "하반기", sync_status: "조회중" }), false);
-  assert.equal(canRequestNationalSupportLookup({ ...ready, period: "하반기", sync_status: "성공", national_support_status: "대상" }), true);
+  assert.equal(canRequestNationalSupportLookup({ ...ready, period: "하반기", sync_status: "성공", national_support_status: "대상" }), false);
 });
 
 test("공단 50인 이상 판정 대기는 확정 비대상과 구분해 표시하고 재조회할 수 있다", () => {

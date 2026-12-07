@@ -118,10 +118,6 @@ def inspect_portal_access(driver):
         message = json.loads(entry["message"])["message"]
         event = message.get("method")
         params = message.get("params", {})
-        tracked_responses = getattr(driver, "_lookup_responses", None)
-        if event == "Network.loadingFinished" and tracked_responses is not None:
-            if params.get("requestId") in tracked_responses:
-                driver._lookup_response_complete = True
         if event != "Network.responseReceived":
             continue
         response = params["response"]
@@ -137,8 +133,6 @@ def inspect_portal_access(driver):
             continue
         if status in (502, 503, 504):
             raise PortalFailure("site_unavailable", f"공단 HTTP {int(status)} 응답 오류")
-        if tracked_responses is not None and status and 200 <= status < 300:
-            tracked_responses.add(params["requestId"])
     body = driver.find_elements(By.TAG_NAME, "body")
     if body and re.search(r"IP\s*(?:접근|접속)\s*(?:제한|차단)|요청\s*(?:횟수|한도)\s*초과|too many requests",
                           body[0].text, re.IGNORECASE):
@@ -229,6 +223,54 @@ def cleanup_profile():
         profile_dir = None
 
 
+EMPTY_LOOKUP_TEXT = re.compile(r"조회된\s*내역이\s*없습니다\.?")
+LOOKUP_PERIODS = ("상반기", "하반기", "1분기", "2분기", "3분기", "4분기")
+
+
+def lookup_snapshot(driver):
+    snapshot = driver.execute_script("""
+        const root = document.querySelector("#contents") || document.body;
+        const rows = Array.from(document.querySelectorAll("#applicateGrid tr"))
+          .filter(row => row.getClientRects().length && getComputedStyle(row).visibility === "visible")
+          .map(row => Array.from(row.cells).filter(cell => cell.tagName === "TD")
+            .map(cell => cell.innerText.trim()));
+        return {
+          origin: location.origin,
+          document: performance.timeOrigin,
+          busy: document.readyState === "loading" || !!root?.querySelector('[aria-busy="true"]'),
+          rows: rows.filter(row => row.length),
+          lines: (root?.innerText || "").split(/\\r?\\n/)
+        };
+    """)
+    snapshot["empty"] = any(EMPTY_LOOKUP_TEXT.fullmatch(line.strip()) for line in snapshot.pop("lines"))
+    return snapshot
+
+
+def classify_lookup_presentation(rows, explicit_empty, year, period):
+    candidates = []
+    for texts in rows:
+        if len(texts) == 1 and EMPTY_LOOKUP_TEXT.fullmatch(texts[0]):
+            explicit_empty = True
+            continue
+        years = [value for value in texts if re.fullmatch(r"20\d{2}", value)]
+        periods = [value for value in texts if value in LOOKUP_PERIODS]
+        if len(texts) < 3 or len(years) != 1 or len(periods) != 1:
+            raise PortalFailure("site_unavailable", "공단 결과 표의 연도·주기를 해석할 수 없습니다.")
+        eligible = any(re.fullmatch(r"(?:지원\s*)?대상", value) for value in texts)
+        ineligible = any(re.fullmatch(r"(?:지원\s*)?비대상", value) for value in texts)
+        if eligible and ineligible:
+            raise PortalFailure("site_unavailable", "공단 결과 표의 지원 여부가 서로 충돌합니다.")
+        result_status = "NON_SUPPORT" if ineligible else "SUPPORT" if eligible else None
+        candidates.append((years[0] == year, periods[0] == period, result_status))
+
+    exact_outcomes = {status for has_year, has_period, status in candidates if has_year and has_period}
+    if (explicit_empty and candidates) or len(exact_outcomes) > 1:
+        raise PortalFailure("site_unavailable", "공단 결과 표의 조회 결과가 서로 충돌합니다.")
+    if not explicit_empty and not candidates:
+        raise PortalFailure("site_unavailable", "공단에서 확인 가능한 신청 내역이 표시되지 않았습니다.")
+    return classify_lookup_candidates(candidates)
+
+
 def lookup_with_driver(driver, sanjae, commencement, representative, year, period):
     sanjae = re.sub(r"\D", "", str(sanjae or ""))
     commencement = re.sub(r"\D", "", str(commencement or ""))
@@ -265,47 +307,37 @@ def lookup_with_driver(driver, sanjae, commencement, representative, year, perio
     commencement_field.clear()
     commencement_field.send_keys(commencement)
 
-    check_portal_access(driver)
-    driver._lookup_responses = set()
-    driver._lookup_response_complete = False
+    previous = lookup_snapshot(driver)
     driver.find_element(By.XPATH, '//*[@id="contents"]/article/div[1]/button').click()
+    observed = None
 
-    def lookup_rows(browser):
-        if not browser._lookup_response_complete:
+    def fresh_result(browser):
+        nonlocal observed
+        current = lookup_snapshot(browser)
+        if current["origin"] != previous["origin"]:
+            raise PortalFailure("site_unavailable", "조회 결과가 공단 주소에서 열리지 않았습니다.")
+        if current["busy"] or not (current["rows"] or current["empty"]):
+            observed = None
             return False
-        tables = browser.find_elements(By.CSS_SELECTOR, "#applicateGrid")
-        if tables:
-            rows = tables[0].find_elements(By.CSS_SELECTOR, "tr td")
-            if rows:
-                return tables[0]
-        body = browser.find_element(By.TAG_NAME, "body").text
-        if "조회된 내역이 없습니다" in body:
-            return "empty"
-        return False
+        # A presentation left over from before the click is never a result for
+        # these inputs, even if a successful request appears in Chrome's log.
+        same_document = current["document"] == previous["document"]
+        rows_changed = current["rows"] and current["rows"] != previous["rows"]
+        newly_empty = current["empty"] and not previous["empty"]
+        if same_document and not (rows_changed or newly_empty):
+            observed = None
+            return False
+        # Wait for two matching observations so a result being rendered can settle.
+        if current != observed:
+            observed = current
+            return False
+        return current
 
     try:
-        table = wait_for_portal(driver, 12, lookup_rows)
+        presentation = wait_for_portal(driver, 12, fresh_result)
     except TimeoutException as error:
         raise PortalFailure("site_unavailable", "정상 조회 결과 화면을 확인할 수 없습니다.") from error
-    if table == "empty":
-        result = "NO_RESULT"
-    else:
-        candidates = []
-        for row in table.find_elements(By.TAG_NAME, "tr"):
-            texts = [column.text.strip() for column in row.find_elements(By.TAG_NAME, "td")]
-            if not texts:
-                continue
-            if len(texts) == 1 and "조회된 내역이 없습니다" in texts[0]:
-                continue
-            if len(texts) < 3 or sum(bool(re.fullmatch(r"20\d{2}", text)) for text in texts) != 1:
-                raise PortalFailure("site_unavailable", "공단 결과 표의 연도·주기를 해석할 수 없습니다.")
-            if not any(text in ("상반기", "하반기", "1분기", "2분기", "3분기", "4분기") for text in texts):
-                raise PortalFailure("site_unavailable", "공단 결과 표의 측정주기를 해석할 수 없습니다.")
-            eligible = any(re.fullmatch(r"(?:지원\s*)?대상", value) for value in texts)
-            ineligible = any(re.fullmatch(r"(?:지원\s*)?비대상", value) for value in texts)
-            result_status = "NON_SUPPORT" if ineligible else "SUPPORT" if eligible else None
-            candidates.append((year in texts, period in texts, result_status))
-        result = classify_lookup_candidates(candidates)
+    result = classify_lookup_presentation(presentation["rows"], presentation["empty"], year, period)
 
     print_log(f"건강디딤돌 결과 조회 판정: {result}")
     return result

@@ -9,6 +9,7 @@ export type NationalSupportLookupInput = {
   national_support_status?: string | null;
   sync_status?: string | null;
   national_support_automatic_lookup_at?: string | null;
+  national_support_manual_reset_at?: string | null;
   national_support_portal_paused?: boolean;
   industrial_accident_number?: string | null;
   commencement_number?: string | null;
@@ -19,7 +20,9 @@ export type NationalSupportLookupInput = {
 };
 
 const IN_PROGRESS_STATUSES = new Set(["신청중", "조회중"]);
-const COMPLETED_STATUSES = new Set(["대상", "비대상"]);
+export function isConfirmedNationalSupportStatus(value: unknown): value is "대상" | "비대상" {
+  return value === "대상" || value === "비대상";
+}
 const INVALID_CONTACT_NAMES = new Set(["담당자", "미정", "없음", "대표번호"]);
 
 export function normalizeElevenDigitNumber(value: unknown): string | null {
@@ -97,14 +100,14 @@ export function hasNationalSupportApplicationInformation(input: NationalSupportL
 export function canRequestNationalSupportLookup(input: NationalSupportLookupInput) {
   if (isAdHocMeasurement(input.period)) return false;
   if ("is_registered" in input && input.is_registered !== "미실시" && input.is_registered !== "실시") return false;
-  if (IN_PROGRESS_STATUSES.has(input.sync_status || "")) return false;
+  if (isConfirmedNationalSupportStatus(input.national_support_status) || IN_PROGRESS_STATUSES.has(input.sync_status || "")) return false;
   return input.national_support_has_lookup_information ?? hasNationalSupportLookupInformation(input);
 }
 
 export function getNationalSupportDisplayStatus(input: NationalSupportLookupInput) {
   if (isAdHocMeasurement(input.period)) return "비대상";
-  if (COMPLETED_STATUSES.has(input.national_support_status || "")) {
-    return input.national_support_status as "대상" | "비대상";
+  if (isConfirmedNationalSupportStatus(input.national_support_status)) {
+    return input.national_support_status;
   }
   if ("is_registered" in input && input.is_registered !== "미실시" && input.is_registered !== "실시") {
     return input.is_registered === "거래종료" || input.is_registered === "종료" ? "거래종료 · 제외" : "상태 확인 필요";
@@ -128,7 +131,7 @@ export function getNationalSupportDisplayStatus(input: NationalSupportLookupInpu
       return "확인 대기";
     case "조회대기":
     case "대기":
-      return "조회 대기";
+      return input.national_support_manual_reset_at ? "미확정" : "조회 대기";
     case "정보부족":
       return hasNationalSupportLookupInformation(input) ? "조회 대기" : "정보 부족";
     default:

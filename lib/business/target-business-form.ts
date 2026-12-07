@@ -73,12 +73,11 @@ export type ManualNationalSupportStatus = "대상" | "비대상";
 
 export interface ManualNationalSupportIntent {
   enabled: boolean;
-  draft: ManualNationalSupportStatus | null;
+  draft?: ManualNationalSupportStatus | null;
 }
 
 export const EMPTY_MANUAL_NATIONAL_SUPPORT_INTENT: ManualNationalSupportIntent = {
   enabled: false,
-  draft: null,
 };
 
 export function toggleManualNationalSupportIntent(
@@ -92,8 +91,8 @@ export function toggleManualNationalSupportIntent(
 
 export function resolveManualNationalSupportStatus(
   intent: ManualNationalSupportIntent
-): ManualNationalSupportStatus | null {
-  return intent.enabled ? intent.draft : null;
+): ManualNationalSupportStatus | null | undefined {
+  return intent.enabled ? intent.draft : undefined;
 }
 
 const CREATE_TARGET_BUSINESS_FIELDS = [

@@ -43,7 +43,7 @@ test("업체 단위 통합 CLI는 WebDriver 하나를 조회와 신청에 재사
   assert.match(executeFlow, /finally:[\s\S]*driver\.quit\(\)/);
 });
 
-test("신청은 통합 CLI를 사용하고 개별·일괄·후속 결과 조회는 조회 전용 CLI를 사용한다", () => {
+test("조건부 신청은 통합 CLI를 사용하고 일괄·후속 결과는 조회 전용으로 실행한다", () => {
   assert.match(workerSource, /runCrawler[\s\S]*?"national_support_flow_cli\.py"[\s\S]*?"--lookup-only"/);
   assert.match(workerSource, /runIntegratedFlow[\s\S]*?"national_support_flow_cli\.py"/);
   assert.match(workerSource, /if \(mode === "apply_if_missing"\)[\s\S]*runIntegratedFlow\(payload, options\.onWorkerEvent\)/);
@@ -51,8 +51,8 @@ test("신청은 통합 CLI를 사용하고 개별·일괄·후속 결과 조회�
   assert.match(workerSource, /if \(mode === "final_lookup"\)/);
   assert.match(lookupSource, /health-support\/step-stone\/cont\/sub1/);
   assert.match(lookupSource, /classify_lookup_candidates/);
-  assert.match(targetManagementSource, /mode: "lookup_only" \| "apply_if_missing" = "lookup_only"/);
-  assert.match(targetManagementSource, /handleCheckResult\(editingItem, "apply_if_missing"\)/);
+  assert.match(targetManagementSource, /mode: "apply_if_missing"/);
+  assert.match(targetManagementSource, /handleCheckResult\(editingItem\)/);
   assert.match(applyApiSource, /NATIONAL_SUPPORT_FINAL_LOOKUP_INTERNAL_ONLY/);
   assert.doesNotMatch(applyApiSource, /const jobMode = mode === "apply_if_missing" \|\| mode === "final_lookup"/);
 });

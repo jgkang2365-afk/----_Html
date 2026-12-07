@@ -36,12 +36,13 @@ test("동일 일지 등록 후 자동처리는 제외하고 직접 요청은 조
   });
 });
 
-test("일지 등록 행은 과거 비대상 결과가 있어도 직접 재조회 버튼을 사용할 수 있다", () => {
+test("일지 등록 행은 미확정일 때 조회할 수 있고 확정이면 제외된다", () => {
   const row = { period: "하반기", is_registered: "실시", has_actual_measurement_journal: true,
     national_support_status: "비대상", sync_status: "성공",
     industrial_accident_number: "22087847550", commencement_number: "00000000000",
     representative_name: "서경" };
-  assert.equal(canRequestNationalSupportLookup(row), true);
+  assert.equal(canRequestNationalSupportLookup(row), false);
+  assert.equal(canRequestNationalSupportLookup({ ...row, national_support_status: null }), true);
   assert.equal(canRequestNationalSupportLookup({ ...row, is_registered: "거래종료" }), false);
   assert.equal(canRequestNationalSupportLookup({ ...row, period: "하반기(수시)" }), false);
 });

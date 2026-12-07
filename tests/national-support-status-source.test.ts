@@ -24,11 +24,13 @@ test("수동 상태는 confirmed 결과에도 현재 내부 상태 원천으로 
   assert.doesNotMatch(manual, /application_status\s*=\s*EXCLUDED\.|result\s*=\s*EXCLUDED\.|representative_name\s*=\s*EXCLUDED\./);
 });
 
-test("명시적 신청은 확정 원천이 있으면 조회 전용으로 제한하고 실제 재조회가 가능하다", () => {
+test("확정은 조회에서 제외하고 해제 후에도 실제 신청 이력이 있으면 조회만 한다", () => {
   const route = read("app/api/businesses/national-support/apply/route.ts");
-  assert.match(route, /application\?\.status_source === "confirmed_result"/);
-  assert.match(route, /application\?\.result === "SUPPORT" \|\| application\?\.result === "NON_SUPPORT"/);
-  assert.match(route, /jobMode = "lookup_only"/);
+  const migration = read("supabase/migrations/20261206234052_national_support_manual_clear.sql");
+  assert.match(route, /isConfirmedNationalSupportStatus\(canonicalTarget\.national_support_status\)/);
+  assert.match(migration, /NATIONAL_SUPPORT_CONFIRMED_SKIP/);
+  assert.match(migration, /national_support_has_application_history\(target\)/);
+  assert.match(migration, /'mode','lookup_only','lookup_only_reason'/);
   assert.match(route, /enqueue_direct_national_support_job/);
   assert.doesNotMatch(route, /instantSync: true/);
 });

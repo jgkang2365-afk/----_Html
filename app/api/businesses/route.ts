@@ -397,11 +397,6 @@ export async function GET(request: NextRequest) {
         jInfo?.business_category,
       );
 
-      let nationalSupportStatus = item.national_support_status;
-      if (!nationalSupportStatus) {
-        nationalSupportStatus = bInfo?.national_support_status || jInfo?.national_support_status || item.national_support_status;
-      }
-
       // 사업자번호와 대표자명은 기존 보완 규칙을 유지한다.
       const businessNumber = bInfo?.business_number || jInfo?.business_number || basicInfo?.business_number || item.business_number;
       const representativeName = bInfo?.representative_name || jInfo?.representative_name || item.representative_name;
@@ -455,7 +450,7 @@ export async function GET(request: NextRequest) {
         manager_mobile: managerMobile,
         manager_email: managerEmail,
         business_category: /^\d+$/.test(String(businessCategory)) ? `⚠️ 수정필요(${businessCategory})` : businessCategory,
-        national_support_status: nationalSupportStatus,
+        national_support_status: item.national_support_status,
         representative_name: representativeName,
         national_support_representative_name: basicInfo?.national_support_representative_name || null,
         industrial_accident_number: industrialAccidentNumber,

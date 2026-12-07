@@ -63,6 +63,7 @@ test("target_id의 canonical code/year/period가 다르면 409이고 guard·payl
 });
 
 test("JOURNAL_REGISTERED_SKIP는 남아 있는 세 UI 호출 경로 모두 제외로 분류하며 작업 대기로 표시하지 않는다", () => {
+  assert.equal(nationalSupportApplyOutcome({ resultCode: "CONFIRMED_SKIP" }), "excluded");
   assert.equal(nationalSupportApplyOutcome({ resultCode: "JOURNAL_REGISTERED_SKIP" }), "excluded");
   assert.equal(nationalSupportApplyOutcome({ resultCode: "JOURNAL_REGISTERED_SKIP", instantSync: true }), "excluded");
   assert.equal(nationalSupportApplyOutcome({ instantSync: true }), "instant");

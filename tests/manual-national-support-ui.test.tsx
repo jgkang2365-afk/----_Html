@@ -50,7 +50,7 @@ test("일반 사용자 edit에서 수동 수정 ON, 비대상 선택, OFF가 동
   function Form() {
     const [intent, setIntent] = React.useState(EMPTY_MANUAL_NATIONAL_SUPPORT_INTENT);
     return React.createElement(MeasurementTargetBusinessFormSections, {
-      mode: "edit", value: { period: "상반기", business_name: "테스트 사업장", code: "TEST" },
+      mode: "edit", value: { period: "상반기", business_name: "테스트 사업장", code: "TEST", national_support_status: "대상" },
       onChange: () => {}, businessCategories: [], planManagerOptions: [], measurers: [],
       measurementDays: [], blockedKeys: new Set<string>(), onMeasurementDaysChange: () => {},
       isAdmin: false, manualNationalSupportIntent: intent,
@@ -66,11 +66,17 @@ test("일반 사용자 edit에서 수동 수정 ON, 비대상 선택, OFF가 동
     const select = Array.from(container.querySelectorAll<HTMLSelectElement>("select"))
       .find((input) => Array.from(input.options).some((option) => option.value === "비대상"));
     assert.ok(select);
+    assert.equal(select.value, "대상");
     await act(async () => {
       select.value = "비대상";
       select.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
     });
     assert.equal(select.value, "비대상");
+    await act(async () => {
+      select.value = "";
+      select.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+    });
+    assert.equal(select.value, "");
     await act(async () => { checkbox.click(); });
     assert.equal(checkbox.checked, false);
     assert.equal(container.querySelector('select option[value="비대상"]'), null);

@@ -29,7 +29,7 @@ test("로그인 사용자 수동 상태 API는 외부 신청 큐를 호출하지
     "utf8",
   );
   assert.match(source, /if \(!user\).*status: 401/);
-  assert.doesNotMatch(source, /user\.role !== "관리자"/);
+  assert.match(source, /user\.role !== "사용자" && user\.role !== "관리자"/);
   assert.match(source, /national_support_status !== "대상"/);
   assert.match(source, /set_manual_national_support_status/);
   assert.doesNotMatch(source, /enqueueAutomationJob|apply_if_missing|selenium/i);
@@ -178,8 +178,8 @@ test("수시 주기는 UI와 서버에서 대상 수동확정을 차단한다", 
     "utf8",
   );
 
-  assert.match(manualApi, /isAdHocMeasurement\(targetPeriod\) && national_support_status === "대상"/);
-  assert.ok(manualApi.indexOf("isAdHocMeasurement(targetPeriod)") < manualApi.indexOf('.rpc("set_manual_national_support_status"'));
+  assert.match(manualApi, /isAdHocMeasurement\(period\) && national_support_status !== "비대상"/);
+  assert.ok(manualApi.indexOf("isAdHocMeasurement(period)") < manualApi.indexOf('.rpc("set_manual_national_support_status"'));
   assert.match(businessApi, /isAdHocMeasurement\(period\) && requestedManualStatus === "대상"/);
   assert.match(form, /\(!isCreate \|\| isAdmin\) && !isAdHocPeriod/);
   assert.match(form, /수시 주기는 건강디딤돌 비대상으로 처리됩니다/);

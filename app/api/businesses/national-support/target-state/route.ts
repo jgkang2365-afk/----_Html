@@ -20,7 +20,7 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: "사업장 식별자가 필요합니다." }, { status: 400 });
     }
     const { data, error } = await (await createClient()).from("measurement_target_business")
-      .select("id,code,year,period,sync_status,national_support_status,sync_error_message")
+      .select("id,code,year,period,sync_status,national_support_status,sync_error_message,national_support_manual_reset_at")
       .eq("id", id).eq("code", code).eq("year", year).eq("period", period).maybeSingle();
     if (error) throw error;
     if (!data) return NextResponse.json({ error: "일치하는 사업장이 없습니다." }, { status: 404 });

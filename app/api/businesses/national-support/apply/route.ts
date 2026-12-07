@@ -4,7 +4,7 @@ import { checkPermission } from "@/lib/auth/check-permission";
 import { getUser } from "@/lib/auth/get-user";
 import { normalizeContactName } from "@/lib/utils/data-utils";
 import { resolveNationalSupportRepresentative } from "@/lib/national-support/representative";
-import { hasNationalSupportApplicationInformation, normalizeElevenDigitNumber } from "@/lib/national-support/eligibility";
+import { hasNationalSupportApplicationInformation, isConfirmedNationalSupportStatus, normalizeElevenDigitNumber } from "@/lib/national-support/eligibility";
 import { nationalSupportIdempotencyKey } from "@/lib/automation/jobs";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { readNationalSupportExecutionDecision } from "@/lib/national-support/automation-contract";
@@ -14,6 +14,14 @@ import { matchesNationalSupportTargetKey, NATIONAL_SUPPORT_TARGET_KEY_MISMATCH }
  * 건강디딤돌 자동 신청 API
  * POST /api/businesses/national-support/apply
  */
+function confirmedSkip() {
+  return NextResponse.json({
+    success: true,
+    resultCode: "CONFIRMED_SKIP",
+    message: "국고지원 여부가 확정되었습니다. 다시 조회하려면 상세에서 수동 수정으로 '선택'을 저장해 주세요.",
+  });
+}
+
 export async function POST(request: NextRequest) {
   const correlationId = randomUUID();
   try {
@@ -79,6 +87,8 @@ export async function POST(request: NextRequest) {
         errorCode: NATIONAL_SUPPORT_TARGET_KEY_MISMATCH,
       }, { status: 409 });
     }
+    if (isConfirmedNationalSupportStatus(canonicalTarget.national_support_status)) return confirmedSkip();
+
     const { id: canonicalTargetId, code, year, period } = canonicalTarget;
     const executionTarget = {
       target_id: canonicalTargetId, code: String(code), year: Number(year), period: String(period),
@@ -92,7 +102,11 @@ export async function POST(request: NextRequest) {
           ? "측정일지가 등록되어 자동 조회·신청을 시작하지 않았습니다. 직접 결과 조회는 가능합니다."
           : "거래종료 또는 활성 상태가 아닌 사업장은 건강디딤돌 조회·신청에서 제외됩니다." });
     }
-    jobMode = executionDecision.mode === "apply_if_missing" ? "apply_if_missing" : "lookup_only";
+    let lookupOnlyReason: string | undefined;
+    if (jobMode === "apply_if_missing" && executionDecision.mode === "lookup_only") {
+      lookupOnlyReason = "JOURNAL_REGISTERED";
+      jobMode = "lookup_only";
+    }
     const { data: businessInfo, error: businessInfoError } = await createAdminClient()
       .from("business_info")
       .select("representative_name, national_support_representative_name")
@@ -116,18 +130,6 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    if (jobMode === "apply_if_missing") {
-      const { data: application, error } = await createAdminClient()
-        .from("national_support_application").select("national_support_status,status_source,result")
-        .eq("code", code).eq("year", year).eq("period", period).maybeSingle();
-      if (error) throw error;
-      if (canonicalTarget.national_support_status === "비대상" ||
-          application?.status_source === "confirmed_result" ||
-          application?.result === "SUPPORT" || application?.result === "NON_SUPPORT") {
-        jobMode = "lookup_only";
-      }
-    }
-
     if (jobMode === "apply_if_missing" && !hasNationalSupportApplicationInformation({
       industrial_accident_number: normalizedSanjae,
       commencement_number: normalizedCommencement,
@@ -135,10 +137,8 @@ export async function POST(request: NextRequest) {
       manager_name: canonicalTarget.manager_name,
       manager_mobile: canonicalTarget.manager_mobile,
     })) {
-      return NextResponse.json(
-        { error: "자동 신청에는 실제 담당자명과 010 휴대전화가 필요합니다." },
-        { status: 400 },
-      );
+      lookupOnlyReason = "MISSING_APPLICATION_INFORMATION";
+      jobMode = "lookup_only";
     }
 
     const jobPayload = {
@@ -154,6 +154,7 @@ export async function POST(request: NextRequest) {
       requested_by: user.id,
       intent,
       mode: jobMode,
+      lookup_only_reason: lookupOnlyReason,
     };
 
     const { data: automationJob, error: enqueueError } = await createAdminClient()
@@ -167,9 +168,14 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "공단 접근이 중단되었습니다. 관리자 확인 후 조회를 재개할 수 있습니다.",
         errorCode: enqueueError.message }, { status: 503 });
     }
-    if (enqueueError?.message === "NATIONAL_SUPPORT_APPLICATION_UNCERTAIN") {
-      return NextResponse.json({ error: "기존 신청의 완료 여부를 먼저 조회해 주세요.",
-        errorCode: enqueueError.message }, { status: 409 });
+    if (enqueueError?.message === "NATIONAL_SUPPORT_CONFIRMED_SKIP") return confirmedSkip();
+    if (enqueueError?.message === "NATIONAL_SUPPORT_TARGET_STATUS_SKIP") {
+      return NextResponse.json({ success: true, resultCode: "TARGET_STATUS_SKIP",
+        message: "거래종료 또는 활성 상태가 아닌 사업장은 건강디딤돌 조회·신청에서 제외됩니다." });
+    }
+    if (enqueueError?.message === NATIONAL_SUPPORT_TARGET_KEY_MISMATCH) {
+      return NextResponse.json({ error: "대상 사업장의 코드·연도·주기가 변경되었습니다.",
+        errorCode: NATIONAL_SUPPORT_TARGET_KEY_MISMATCH }, { status: 409 });
     }
     if (enqueueError) throw enqueueError;
 
@@ -182,13 +188,23 @@ export async function POST(request: NextRequest) {
       }, { status: 409 });
     }
 
+    const queuedMode = automationJob.request_payload?.mode ?? jobMode;
+    const reason = automationJob.request_payload?.lookup_only_reason;
+    const lookupOnlyMessage = reason === "JOURNAL_REGISTERED"
+      ? "이미 측정일지가 등록되어 조회만 진행합니다."
+      : reason === "APPLICATION_HISTORY"
+        ? "기존 신청 또는 처리 이력이 있어 조회만 진행합니다."
+        : reason === "MISSING_APPLICATION_INFORMATION"
+          ? "단일 신청 대표자, 실제 담당자명 또는 010 휴대전화 확인이 필요해 조회만 진행합니다."
+          : undefined;
     return NextResponse.json({
       success: true,
-      message: jobMode === "apply_if_missing"
+      message: queuedMode === "apply_if_missing"
         ? "건강디딤돌 조회 및 자동 신청 작업이 백그라운드 작업자에 전달되었습니다."
         : "건강디딤돌 조회 작업이 백그라운드 작업자에 전달되었습니다. 결과는 잠시 후 반영됩니다.",
       jobId: automationJob.id,
-      mode: automationJob.request_payload?.mode ?? jobMode,
+      mode: queuedMode,
+      lookupOnlyMessage,
     });
 
   } catch (error: any) {

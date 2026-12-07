@@ -107,16 +107,24 @@ BEGIN
   ASSERT public.resume_national_support_portal(9001);
   ASSERT NOT (public.claim_next_national_support_job('restarted') ? 'job'), 'Resume does not replay old work';
 
-  PERFORM public.set_manual_national_support_status(target_id, '비대상');
-  direct_job := public.enqueue_direct_national_support_job('D2FIXTURE:confirmed',
-    payload - 'schedule' - 'measurement_day' || '{"intent":"direct","mode":"lookup_only"}',9001);
+  PERFORM public.set_manual_national_support_status(target_id, '비대상','D2FIXTURE',2026,'하반기');
+  payload := payload - 'schedule' - 'measurement_day' || '{"intent":"direct","mode":"lookup_only"}';
+  BEGIN
+    PERFORM public.enqueue_direct_national_support_job('D2FIXTURE:confirmed',payload,9001);
+    RAISE EXCEPTION 'Confirmed target queued';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'NATIONAL_SUPPORT_CONFIRMED_SKIP' THEN RAISE; END IF;
+  END;
+  PERFORM public.set_manual_national_support_status(target_id, 'RESET','D2FIXTURE',2026,'하반기');
+  ASSERT (SELECT count(*) FROM public.automation_jobs WHERE idempotency_key LIKE 'national-support:d2:%D2FIXTURE%') = 1;
+  direct_job := public.enqueue_direct_national_support_job('D2FIXTURE:reset',payload,9001);
   claim := public.claim_next_national_support_job('restarted');
-  ASSERT claim->'job'->>'id' = direct_job.id::text, 'Confirmed result is eligible for direct lookup';
+  ASSERT claim->'job'->>'id' = direct_job.id::text, 'Explicitly cleared target can be looked up';
   ASSERT public.begin_national_support_lookup(direct_job.id,'restarted',direct_job.request_payload);
   PERFORM public.complete_national_support_portal_job(direct_job.id,'restarted','COMPLETED','LOOKUP_NO_RESULT',
     '{}',null,null,target_id,'조회대기',null);
   ASSERT EXISTS (SELECT 1 FROM public.measurement_target_business WHERE id = target_id
-    AND national_support_status = '비대상' AND sync_status = '수동확정'), 'No result preserves confirmed target';
+    AND national_support_status IS NULL AND sync_status = '조회대기'), 'No result preserves the clear';
 END $$;
 
 DO $$
@@ -148,13 +156,8 @@ BEGIN
     AND status = 'CONFIRM_REQUIRED' AND result_code = 'APPLICATION_UNCERTAIN' AND finished_at IS NOT NULL);
   ASSERT (SELECT paused_reason FROM public.national_support_portal_gate) = 'local_failure';
   ASSERT public.resume_national_support_portal(9001);
-  BEGIN
-    PERFORM public.enqueue_direct_national_support_job('D2STALE:reapply',payload || '{"intent":"direct","mode":"apply_if_missing"}',9001);
-    RAISE EXCEPTION 'Uncertain application was queued again';
-  EXCEPTION WHEN raise_exception THEN
-    IF SQLERRM <> 'NATIONAL_SUPPORT_APPLICATION_UNCERTAIN' THEN RAISE; END IF;
-  END;
-  ASSERT (public.enqueue_direct_national_support_job('D2STALE:lookup',
-    payload - 'schedule' - 'measurement_day' || '{"intent":"direct","mode":"lookup_only"}',9001)).id IS NOT NULL;
+  ASSERT (public.enqueue_direct_national_support_job('D2STALE:reapply',
+    payload - 'schedule' - 'measurement_day' || '{"intent":"direct","mode":"apply_if_missing"}',9001))
+      .request_payload->>'mode' = 'lookup_only', 'Uncertain effect permits lookup only';
 END $$;
 ROLLBACK;

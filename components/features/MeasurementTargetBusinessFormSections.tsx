@@ -617,7 +617,10 @@ export const MeasurementTargetBusinessFormSections: React.FC<
               <Select
                 aria-label="국고지원여부"
                 className={`${alignedSelectClassName} text-slate-700`}
-                value={manualNationalSupportIntent.draft || ""}
+                value={manualNationalSupportIntent.draft === undefined && !isCreate
+                  ? (value.national_support_status === "대상" || value.national_support_status === "비대상"
+                    ? value.national_support_status : "")
+                  : manualNationalSupportIntent.draft ?? ""}
                 onChange={(event) => onManualNationalSupportIntentChange?.({
                   enabled: true,
                   draft: event.target.value === "대상" || event.target.value === "비대상"
