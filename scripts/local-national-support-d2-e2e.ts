@@ -97,12 +97,18 @@ async function verifyPausedAdminScreen(cookie: string, env: NodeJS.ProcessEnv) {
   });
 }
 
+const emptyResultGrid = "<table id=applicateGrid><tr><td>조회된 내역이 없습니다.</td></tr></table>";
+
 function fixturePage() {
-  return '<!doctype html><html lang="ko"><meta charset="utf-8"><main id="contents"><article>' +
-    '<div class="listSearch"><div><figure><div><input type="text" aria-label="산재"></div></figure><figure></figure>' +
-    '<figure><div><input type="text" aria-label="대표자"></div></figure><figure><div><input type="text" aria-label="개시"></div></figure></div>' +
-    '<button onclick="fetch(\'/fixture/result\').then(r=>r.text()).then(html=>document.querySelector(\'#result\').innerHTML=html)">조회</button>' +
-    '</div><div id="result"></div></article></main></html>';
+  return '<!doctype html><html lang="ko"><meta charset="utf-8"><form action="/fixture/result"><main id="contents"><article>' +
+    '<div class="listSearch"><div><figure><div><input name="sanjae" type="text" aria-label="산재"></div></figure><figure></figure>' +
+    '<figure><div><input name="representative" type="text" aria-label="대표자"></div></figure>' +
+    '<figure><div><input name="commencement" type="text" aria-label="개시"></div></figure></div>' +
+    '<button type="button" onclick="lookup(this.form)">조회</button>' +
+    '</div><div id="result"></div></article></main></form><script>' +
+    'function lookup(form) { const result = document.querySelector("#result"); result.innerHTML=' +
+    JSON.stringify(emptyResultGrid) + '; fetch(form.action+"?"+new URLSearchParams(new FormData(form)))' +
+    '.then(r=>r.text()).then(html=>result.innerHTML=html); }</script></html>';
 }
 
 function applicationFixturePage() {
@@ -160,7 +166,8 @@ async function run() {
   let submittedApplications = 0;
   const server = createServer((request, response) => {
     response.setHeader("content-type", "text/html; charset=utf-8");
-    const route = new URL(request.url || "/", mock).pathname;
+    const url = new URL(request.url || "/", mock);
+    const route = url.pathname;
     if (route.endsWith("/cont/sub1")) {
       navigations++;
       if (mode === "restricted") {
@@ -168,10 +175,19 @@ async function run() {
         response.end("Too many requests");
       } else response.end(fixturePage());
     } else if (route === "/fixture/result") {
+      if (url.searchParams.get("representative") !== "합성대표" ||
+          !/^\d{11}$/.test(url.searchParams.get("sanjae") || "") ||
+          url.searchParams.get("commencement") !== "00000000000") {
+        response.writeHead(400).end();
+        return;
+      }
       submittedLookups++;
-      response.end(mode === "support"
-        ? "<table id=applicateGrid><tr><th>결과</th></tr><tr><td>" + year + "</td><td>" + period + "</td><td>대상</td></tr></table>"
-        : "<p>조회된 내역이 없습니다</p>");
+      if (mode === "support") {
+        const finalResult = "<table id=applicateGrid><tr><th>결과</th></tr><tr><td>" + year + "</td><td>" + period + "</td><td>대상</td></tr></table>";
+        setTimeout(() => response.end(finalResult), 2200);
+      } else {
+        response.end(emptyResultGrid);
+      }
     } else if (route.endsWith("/step-stone/info")) {
       applications++;
       response.end(applicationFixturePage());

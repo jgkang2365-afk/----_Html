@@ -16,7 +16,7 @@ import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 from selenium.common.exceptions import TimeoutException, WebDriverException
 
 from selenium import webdriver
@@ -102,22 +102,24 @@ def configure_portal_urls():
     APPLICATION_URL = mock_origin.rstrip("/") + urlsplit(APPLICATION_URL).path
 
 
-def check_portal_access(driver):
+def check_portal_access(driver, observe=None):
     if getattr(driver, "_health_portal_failure", None):
         raise driver._health_portal_failure
     try:
-        inspect_portal_access(driver)
+        inspect_portal_access(driver, observe)
     except PortalFailure as error:
         driver._health_portal_failure = error
         raise
 
 
-def inspect_portal_access(driver):
+def inspect_portal_access(driver, observe=None):
     expected = urlsplit(LOOKUP_URL).netloc
     for entry in driver.get_log("performance"):
         message = json.loads(entry["message"])["message"]
         event = message.get("method")
         params = message.get("params", {})
+        if observe is not None:
+            observe(event, params)
         if event != "Network.responseReceived":
             continue
         response = params["response"]
@@ -150,9 +152,9 @@ class PortalInteractionGuard(AbstractEventListener):
         check_portal_access(driver)
 
 
-def wait_for_portal(driver, seconds, condition):
+def wait_for_portal(driver, seconds, condition, observe=None):
     def guarded(browser):
-        check_portal_access(browser)
+        check_portal_access(browser, observe)
         return condition(browser)
     return WebDriverWait(driver, seconds).until(guarded)
 
@@ -227,23 +229,193 @@ EMPTY_LOOKUP_TEXT = re.compile(r"조회된\s*내역이\s*없습니다\.?")
 LOOKUP_PERIODS = ("상반기", "하반기", "1분기", "2분기", "3분기", "4분기")
 
 
+LOOKUP_ROWS_JS = r"""
+    const lookupRows = (root, visible) => {
+      const grids = root.querySelectorAll("#applicateGrid");
+      if (grids.length !== 1 || grids[0].tagName !== "TABLE") return [];
+      return Array.from(grids[0].rows)
+        .filter(row => !visible ||
+          (row.getClientRects().length && getComputedStyle(row).visibility === "visible"))
+        .map(row => Array.from(row.cells).filter(cell => cell.tagName === "TD")
+          .map(cell => (visible ? cell.innerText : cell.textContent).replace(/\s+/g, " ").trim()))
+        .filter(row => row.length);
+    };
+    const responseRows = html => {
+      // Parse in an inert template. The response must carry the result grid.
+      if (!/<\/table\s*>/i.test(html)) return [];
+      const template = document.createElement("template");
+      template.innerHTML = html;
+      if (template.content.querySelector("script, iframe, [aria-busy='true']")) return [];
+      return lookupRows(template.content, false);
+    };
+"""
+
+
+def observe_lookup_requests(driver, button, fields, values):
+    """Observe the exact submitted form request without reissuing it."""
+    return driver.execute_script(LOOKUP_ROWS_JS + r"""
+        const [button, fields, values] = arguments;
+        const names = fields.map(field => field.name);
+        const form = button.form;
+        if (!form || fields.some(field => field.form !== form) ||
+            names.some(name => !name) || new Set(names).size !== names.length) return null;
+        const endpoint = new URL(button.getAttribute("formaction") || form.action, location.href);
+        if (endpoint.origin !== location.origin) return null;
+
+        const sameEndpoint = url => url.origin === endpoint.origin && url.pathname === endpoint.pathname;
+        const expected = names.map((name, index) => [name, values[index]]);
+        const accepts = (url, method, body) => {
+          if (!armed || !sameEndpoint(url) || !["GET", "POST"].includes(method)) return false;
+          if (method === "POST" && body !== null && !(typeof body === "string" ||
+              body instanceof URLSearchParams || body instanceof FormData)) return false;
+          const posted = typeof body === "string" ? new URLSearchParams(body) : body;
+          return expected.every(([name, value]) => {
+            const found = [...url.searchParams.getAll(name), ...(posted?.getAll(name) || [])];
+            return found.length === 1 && found[0] === value;
+          });
+        };
+        let armed = false;
+        const activate = event => { armed = event.isTrusted; };
+        button.addEventListener("click", activate, {capture: true, once: true});
+        const state = {matched: 0, rows: [], failure: null};
+
+        const responseIsHtml = type => /^text\/html(?:\s*;|$)/i.test(type || "");
+        const receive = (url, status, retry, type, readBody) => {
+          if ([403, 429].includes(status) || (status === 503 && retry)) {
+            state.failure = {status, retry};
+          } else if ([502, 503, 504].includes(status)) {
+            state.failure = {status, retry: null};
+          } else if (sameEndpoint(new URL(url, location.href)) && status === 200 && responseIsHtml(type)) {
+            Promise.resolve().then(readBody)
+              .then(html => { state.rows = responseRows(html); }).catch(() => {});
+          }
+        };
+
+        const fetchOriginal = window.fetch;
+        const fetchObserved = function(input, init) {
+          const result = fetchOriginal.apply(this, arguments);
+          if (armed) {
+            const request = input instanceof Request ? input : null;
+            const url = new URL(request ? request.url : input, location.href);
+            const method = String(init?.method || request?.method || "GET").toUpperCase();
+            // Do not consume a Request stream or mutate the original fetch.
+            if ((!request || method === "GET" || init?.body != null) &&
+                accepts(url, method, init?.body ?? null)) {
+              state.matched++;
+              void result.then(response => {
+                const copy = response.clone();
+                receive(copy.url, copy.status, copy.headers.get("retry-after"),
+                        copy.headers.get("content-type"), () => copy.text());
+              }).catch(() => {});
+            }
+          }
+          return result;
+        };
+
+        const xhrOpen = XMLHttpRequest.prototype.open;
+        const xhrSend = XMLHttpRequest.prototype.send;
+        const requests = new WeakMap();
+        const openObserved = function(method, url) {
+          requests.set(this, [String(method).toUpperCase(), new URL(url, location.href)]);
+          return xhrOpen.apply(this, arguments);
+        };
+        const sendObserved = function(body = null) {
+          const request = requests.get(this);
+          if (request && accepts(request[1], request[0], body)) {
+            state.matched++;
+            this.addEventListener("load", () => {
+              receive(this.responseURL, this.status, this.getResponseHeader("Retry-After"),
+                      this.getResponseHeader("Content-Type"), () => this.responseText);
+            }, {once: true});
+          }
+          return xhrSend.apply(this, arguments);
+        };
+        window.fetch = fetchObserved;
+        XMLHttpRequest.prototype.open = openObserved;
+        XMLHttpRequest.prototype.send = sendObserved;
+        state.stop = () => {
+          button.removeEventListener("click", activate, true);
+          if (window.fetch === fetchObserved) window.fetch = fetchOriginal;
+          if (XMLHttpRequest.prototype.open === openObserved) XMLHttpRequest.prototype.open = xhrOpen;
+          if (XMLHttpRequest.prototype.send === sendObserved) XMLHttpRequest.prototype.send = xhrSend;
+          delete window.__nationalSupportLookup;
+        };
+        window.__nationalSupportLookup = state;
+        return {endpoint: endpoint.href, expected, after: Date.now() / 1000};
+    """, button, fields, values)
+
+
 def lookup_snapshot(driver):
-    snapshot = driver.execute_script("""
+    return driver.execute_script(LOOKUP_ROWS_JS + r"""
         const root = document.querySelector("#contents") || document.body;
-        const rows = Array.from(document.querySelectorAll("#applicateGrid tr"))
-          .filter(row => row.getClientRects().length && getComputedStyle(row).visibility === "visible")
-          .map(row => Array.from(row.cells).filter(cell => cell.tagName === "TD")
-            .map(cell => cell.innerText.trim()));
+        const observer = window.__nationalSupportLookup;
         return {
           origin: location.origin,
+          url: location.href,
           document: performance.timeOrigin,
-          busy: document.readyState === "loading" || !!root?.querySelector('[aria-busy="true"]'),
-          rows: rows.filter(row => row.length),
-          lines: (root?.innerText || "").split(/\\r?\\n/)
+          ready: document.readyState === "complete",
+          busy: !!root?.matches('[aria-busy="true"]') || !!root?.querySelector('[aria-busy="true"]'),
+          rows: root ? lookupRows(root, true) : [],
+          matched: observer?.matched || 0,
+          response: observer?.rows || [],
+          failure: observer?.failure || null
         };
     """)
-    snapshot["empty"] = any(EMPTY_LOOKUP_TEXT.fullmatch(line.strip()) for line in snapshot.pop("lines"))
-    return snapshot
+
+
+class LookupDocumentResponse:
+    """A native navigation has its own top-frame request and a new document."""
+    def __init__(self, driver, contract):
+        self.endpoint = urlsplit(contract["endpoint"])
+        self.expected = dict(contract["expected"])
+        self.after = contract["after"]
+        self.requests = {}
+        self.frame = None
+        try:
+            driver.execute_cdp_cmd("Network.enable", {})
+            self.frame = driver.execute_cdp_cmd("Page.getFrameTree", {})["frameTree"]["frame"]["id"]
+        except WebDriverException:
+            pass
+
+    def observe(self, event, params):
+        request_id = params.get("requestId")
+        if event == "Network.requestWillBeSent" and params.get("type") == "Document":
+            self.requests.pop(request_id, None)
+            if not self.frame or params.get("frameId") != self.frame or params.get("wallTime", 0) < self.after:
+                return
+            request = params["request"]
+            address = urlsplit(request["url"])
+            if (address.scheme, address.netloc, address.path) != (self.endpoint.scheme, self.endpoint.netloc, self.endpoint.path):
+                return
+            fields = parse_qs(address.query, keep_blank_values=True)
+            if request["method"] == "POST":
+                for name, values in parse_qs(request.get("postData", ""), keep_blank_values=True).items():
+                    fields.setdefault(name, []).extend(values)
+            if request["method"] in ("GET", "POST") and all(fields.get(key) == [value] for key, value in self.expected.items()):
+                self.requests[request_id] = {"url": request["url"], "html": False, "complete": False}
+        elif request_id in self.requests:
+            request = self.requests[request_id]
+            if event == "Network.responseReceived":
+                response = params["response"]
+                request["html"] = (params.get("type") == "Document" and response.get("url") == request["url"]
+                                   and response.get("status") == 200 and response.get("mimeType") == "text/html")
+            elif event == "Network.loadingFinished":
+                request["complete"] = True
+            elif event == "Network.loadingFailed":
+                self.requests.pop(request_id)
+
+    def completed_rows(self, driver, url):
+        matches = [rid for rid, request in self.requests.items()
+                   if request["url"] == url and request["html"] and request["complete"]]
+        if len(matches) != 1:
+            return []
+        try:
+            result = driver.execute_cdp_cmd("Network.getResponseBody", {"requestId": matches[0]})
+        except WebDriverException:
+            return []
+        if result["base64Encoded"]:
+            return []
+        return driver.execute_script(LOOKUP_ROWS_JS + "return responseRows(arguments[0]);", result["body"])
 
 
 def classify_lookup_presentation(rows, explicit_empty, year, period):
@@ -266,8 +438,10 @@ def classify_lookup_presentation(rows, explicit_empty, year, period):
     exact_outcomes = {status for has_year, has_period, status in candidates if has_year and has_period}
     if (explicit_empty and candidates) or len(exact_outcomes) > 1:
         raise PortalFailure("site_unavailable", "공단 결과 표의 조회 결과가 서로 충돌합니다.")
-    if not explicit_empty and not candidates:
-        raise PortalFailure("site_unavailable", "공단에서 확인 가능한 신청 내역이 표시되지 않았습니다.")
+    if explicit_empty:
+        return "NO_RESULT"
+    if not exact_outcomes:
+        raise PortalFailure("site_unavailable", "완료된 공단 결과에서 요청 연도·주기의 신청 여부를 확인하지 못했습니다.")
     return classify_lookup_candidates(candidates)
 
 
@@ -307,37 +481,48 @@ def lookup_with_driver(driver, sanjae, commencement, representative, year, perio
     commencement_field.clear()
     commencement_field.send_keys(commencement)
 
+    button = driver.find_element(By.XPATH, '//*[@id="contents"]/article/div[1]/button')
     previous = lookup_snapshot(driver)
-    driver.find_element(By.XPATH, '//*[@id="contents"]/article/div[1]/button').click()
-    observed = None
+    contract = observe_lookup_requests(driver, button, [business_field, representative_field, commencement_field],
+                                       [sanjae, representative, commencement])
+    if contract is None:
+        raise PortalFailure("site_unavailable", "공단 조회 양식의 입력과 응답을 연결할 수 없습니다.")
+    navigation = LookupDocumentResponse(driver, contract)
+    check_portal_access(driver)  # Only collect navigation requests after the click.
+    button.click()
+    observed_response = False
 
-    def fresh_result(browser):
-        nonlocal observed
+    def completed_result(browser):
+        nonlocal observed_response
         current = lookup_snapshot(browser)
         if current["origin"] != previous["origin"]:
             raise PortalFailure("site_unavailable", "조회 결과가 공단 주소에서 열리지 않았습니다.")
-        if current["busy"] or not (current["rows"] or current["empty"]):
-            observed = None
-            return False
-        # A presentation left over from before the click is never a result for
-        # these inputs, even if a successful request appears in Chrome's log.
+        if current["failure"]:
+            status, retry = current["failure"]["status"], current["failure"]["retry"]
+            if status in (403, 429) or (status == 503 and retry):
+                raise PortalFailure("portal_restricted", f"공단 HTTP {status} 접근 제한", retry)
+            raise PortalFailure("site_unavailable", f"공단 HTTP {status} 응답 오류")
         same_document = current["document"] == previous["document"]
-        rows_changed = current["rows"] and current["rows"] != previous["rows"]
-        newly_empty = current["empty"] and not previous["empty"]
-        if same_document and not (rows_changed or newly_empty):
-            observed = None
+        if same_document:
+            response = current["response"] if current["matched"] == 1 else []
+        else:
+            response = navigation.completed_rows(browser, current["url"]) if current["ready"] else []
+        if not response:
             return False
-        # Wait for two matching observations so a result being rendered can settle.
-        if current != observed:
-            observed = current
+        observed_response = True
+        if current["busy"] or current["rows"] != response or (same_document and response == previous["rows"]):
             return False
-        return current
+        return response
 
     try:
-        presentation = wait_for_portal(driver, 12, fresh_result)
+        rows = wait_for_portal(driver, 12, completed_result, navigation.observe)
     except TimeoutException as error:
-        raise PortalFailure("site_unavailable", "정상 조회 결과 화면을 확인할 수 없습니다.") from error
-    result = classify_lookup_presentation(presentation["rows"], presentation["empty"], year, period)
+        message = ("완료된 공단 응답과 화면의 조회 결과가 일치하지 않습니다." if observed_response
+                   else "이번 공단 조회가 완료됐음을 확인할 수 없습니다.")
+        raise PortalFailure("site_unavailable", message) from error
+    driver.execute_script("window.__nationalSupportLookup?.stop();")
+    check_portal_access(driver)
+    result = classify_lookup_presentation(rows, False, year, period)
 
     print_log(f"건강디딤돌 결과 조회 판정: {result}")
     return result
