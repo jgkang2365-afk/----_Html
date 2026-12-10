@@ -141,7 +141,7 @@ export const JournalEditForm: React.FC<JournalEditFormProps> = ({
     measurement_period: entry.measurement_period,
     // note 필드에서 비고 체크박스 옵션에 해당하는 값만 필터링
     note: (() => {
-      const validNoteValues = ["최초실시", "고시물질", "공정 변경", "공정 수시변경", "소음 85 이상", "전회 미실시", "타기관 신규"];
+      const validNoteValues = ["최초실시", "고시물질", "공정 변경", "공정 수시변경", "소음 85 이상", "전회 미실시", "타기관 신규", "횟수조정"];
       if (!entry.note) {
         console.log('[JournalEditForm] 초기화: entry.note가 없음');
         return [];
@@ -246,6 +246,7 @@ export const JournalEditForm: React.FC<JournalEditFormProps> = ({
     { value: "소음 85 이상", label: "소음 85 이상" },
     { value: "전회 미실시", label: "전회 미실시" },
     { value: "타기관 신규", label: "타기관 신규" },
+    { value: "횟수조정", label: "횟수조정" },
   ];
 
   // 지정한계_관할지청 옵션
