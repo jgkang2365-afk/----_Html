@@ -100,7 +100,7 @@ async function loadProcessChangedPolicy(supabase: Client): Promise<ProcessChange
 export async function loadV2ManualContext(supabase: Client, targetId: number, recommendedDate: string) {
   const { data: targetRow, error: targetError } = await supabase.from("measurement_target_business").select(
     "id, code, year, period, business_name, address, measurement_date, measurement_end_date, measurer_id, link_measurer_id, collaborators, daily_staff, created_at, business_type, process_changed, preliminary_survey_rule_type",
-  ).eq("id", targetId).single();
+  ).eq("id", targetId).or("is_registered.is.null,is_registered.neq.이월").single();
   if (targetError || !targetRow) throw new Error("TARGET_NOT_FOUND");
   const [{ data: userRows, error: userError }, { data: infoRow, error: infoError }, { data: journalRows, error: journalError }, policy] = await Promise.all([
     supabase.from("users").select("id, name, job, is_active, is_preliminary_survey_experienced").eq("job", "측정"),
@@ -377,7 +377,7 @@ export async function calculateV2Recommendations(
   const scope = preliminaryDateScope(options);
   let targetQuery = supabase.from("measurement_target_business").select(
     "id, code, year, period, business_name, address, measurement_date, measurement_end_date, measurer_id, link_measurer_id, collaborators, daily_staff, created_at, business_type, process_changed, preliminary_survey_rule_type",
-  ).not("measurement_date", "is", null);
+  ).not("measurement_date", "is", null).or("is_registered.is.null,is_registered.neq.이월");
   if (options.targetIds?.length) targetQuery = targetQuery.in("id", options.targetIds);
   if (options.year != null) targetQuery = targetQuery.eq("year", options.year);
   if (options.period) targetQuery = targetQuery.eq("period", options.period);
@@ -813,7 +813,7 @@ export async function loadV2AutomationPolicy(supabase: Client): Promise<ProcessC
 export async function ensureV2PlanForTarget(supabase: Client, targetId: number): Promise<SteadyStatePlanResult> {
   const { data: target, error: targetError } = await supabase.from("measurement_target_business")
     .select("id, code, year, period, business_name, address, measurement_date, daily_staff, collaborators, measurer_id, link_measurer_id, business_type, process_changed, preliminary_survey_rule_type, created_at")
-    .eq("id", targetId).single();
+    .eq("id", targetId).or("is_registered.is.null,is_registered.neq.이월").single();
   if (targetError || !target) return { action: "blocked", reason: "TARGET_NOT_FOUND" };
 
   // 예비조사 자동추천 상위 정책: OFF면 자동 생성/재추천을 수행하지 않는다.
@@ -996,7 +996,8 @@ export async function loadGroupRecommendationTargets(
   options: GroupRecommendationLoadOptions,
 ) {
   let query = supabase.from("measurement_target_business")
-    .select("id, code, year, period, business_name, address, measurement_date, daily_staff, collaborators, measurer_id, link_measurer_id, business_type, process_changed, preliminary_survey_rule_type, created_at");
+    .select("id, code, year, period, business_name, address, measurement_date, daily_staff, collaborators, measurer_id, link_measurer_id, business_type, process_changed, preliminary_survey_rule_type, created_at")
+    .or("is_registered.is.null,is_registered.neq.이월");
   if (options.targetIds?.length) {
     query = query.in("id", options.targetIds);
   } else {

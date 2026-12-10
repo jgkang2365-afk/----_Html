@@ -49,6 +49,8 @@ export async function syncBusinessToCalendar(
       return null;
     }
 
+    if (targetBiz.is_registered === "이월") return { success: true, message: "이월된 원본 주기 · 일정 제외" };
+
     const isConfirmedStatus = targetBiz.is_registered === "확정" || targetBiz.is_registered === "실시";
 
     // 2. 예비조사 레코드 전체 조회 (다중 일정 처리용)

@@ -98,7 +98,8 @@ export async function GET(request: NextRequest) {
     const activeTargets = (targetBusinesses || []).filter((target) =>
       target.is_registered !== "거래종료" &&
       target.is_registered !== "종료" &&
-      target.is_registered !== "거래 종료"
+      target.is_registered !== "거래 종료" &&
+      target.is_registered !== "이월"
     ).length;
     const executedTargets = allJournals?.length || 0;
     const executionRate = activeTargets > 0 ? (executedTargets / activeTargets) * 100 : 0;

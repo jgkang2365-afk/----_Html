@@ -746,7 +746,9 @@ export const MeasurementTargetBusinessFormSections: React.FC<
         <SectionTitle>측정 일정 및 인력 배정</SectionTitle>
         <div className="mb-4">
           <label className="mb-1 block text-sm font-medium text-slate-700">계획진행</label>
-          <Select
+          {displayedStatus === "이월" ? (
+            <div className="rounded border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700">이월</div>
+          ) : <Select
             className={`${alignedSelectClassName} ${
               displayedStatus === "실시" || displayedStatus === "확정"
                 ? "bg-green-100 text-green-700"
@@ -771,8 +773,8 @@ export const MeasurementTargetBusinessFormSections: React.FC<
               { value: "실시", label: "실시" },
               { value: "거래종료", label: "거래종료" },
             ]}
-          />
-          <p className="mt-1 text-xs text-slate-500">거래종료는 날짜 자동 상태보다 우선합니다.</p>
+          />}
+          {displayedStatus !== "이월" && <p className="mt-1 text-xs text-slate-500">거래종료는 날짜 자동 상태보다 우선합니다.</p>}
         </div>
         <div className="mb-2 flex items-center justify-between border-b border-slate-200 pb-2">
           <span className="text-sm font-bold text-slate-800">날짜별 배정</span>

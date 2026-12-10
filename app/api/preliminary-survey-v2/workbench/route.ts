@@ -738,7 +738,7 @@ export async function GET(request: NextRequest) {
 
     let targetQuery = supabase.from("measurement_target_business").select(
       "id, code, year, period, business_name, address, measurement_date, business_type, preliminary_survey_rule_type, collaborators, daily_staff, measurer_id, link_measurer_id, is_registered, measurement_month",
-    ).eq("year", year);
+    ).eq("year", year).or("is_registered.is.null,is_registered.neq.이월");
     if (period) targetQuery = targetQuery.eq("period", period);
     const { data: targets, error: targetError } = await targetQuery;
     if (targetError) throw targetError;
@@ -1054,12 +1054,12 @@ export async function POST(request: NextRequest) {
     if (requestedTargetIds.length === 1) {
       const targetId = requestedTargetIds[0];
       const { data: seedTarget, error: seedError } = await supabase.from("measurement_target_business")
-        .select("id, year, period").eq("id", targetId).maybeSingle();
+        .select("id, year, period").eq("id", targetId).or("is_registered.is.null,is_registered.neq.이월").maybeSingle();
       if (seedError) throw seedError;
       if (!seedTarget) return NextResponse.json({ error: "추천 대상 사업장을 찾을 수 없습니다." }, { status: 404 });
       const { data: relationTargets, error: relationTargetError } = await supabase.from("measurement_target_business")
         .select("id, code, year, period, measurement_date, measurement_end_date, daily_staff, measurer_id, collaborators, address")
-        .eq("year", seedTarget.year).eq("period", seedTarget.period);
+        .eq("year", seedTarget.year).eq("period", seedTarget.period).or("is_registered.is.null,is_registered.neq.이월");
       if (relationTargetError) throw relationTargetError;
       const relationIds = (relationTargets ?? []).map((target: any) => Number(target.id));
       const relationCodes = [...new Set((relationTargets ?? []).map((target: any) => target.code))];
@@ -1149,7 +1149,7 @@ export async function POST(request: NextRequest) {
       targetIds = impactScope.targetIds;
     }
     let candidateQuery = supabase.from("measurement_target_business").select("id, code, year, period, measurement_date, daily_staff");
-    candidateQuery = candidateQuery.in("id", targetIds);
+    candidateQuery = candidateQuery.in("id", targetIds).or("is_registered.is.null,is_registered.neq.이월");
     if (requestedTargetIds.length !== 1 && measurementDateFrom) candidateQuery = candidateQuery.gte("measurement_date", measurementDateFrom);
     if (requestedTargetIds.length !== 1 && measurementDateTo) candidateQuery = candidateQuery.lte("measurement_date", measurementDateTo);
     const { data: candidateRows, error: candidateError } = await candidateQuery;

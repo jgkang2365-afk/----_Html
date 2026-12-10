@@ -42,6 +42,9 @@ import * as XLSX from "xlsx";
 import { exportRow, headersFor } from "@/lib/excel-contract/contract";
 import { measurementTargetFields } from "@/lib/excel-contract/measurement-target";
 import { useUser } from "@/hooks/use-user";
+import { hasPermission } from "@/lib/permissions";
+import { isCarryoverPeriod } from "@/lib/business/target-carryover";
+import { CarryoverSemesterDisplay, TargetBusinessCarryover, type CarryoverSelection } from "./TargetBusinessCarryover";
 import {
     canRequestNationalSupportLookup,
     getNationalSupportDisplayStatus,
@@ -89,6 +92,8 @@ interface BusinessEntry {
     period: string;
     document_generation_enabled?: boolean;
     has_actual_measurement_journal?: boolean;
+    carried_to_year?: number | null;
+    carried_to_period?: string | null;
     national_support_has_lookup_information?: boolean;
     national_support_has_application_information?: boolean;
     business_name: string;
@@ -207,7 +212,8 @@ const STATUS_OPTIONS = [
     { value: "전체", label: "전체" },
     { value: "실시", label: "실시" },
     { value: "미실시", label: "미실시" },
-    { value: "거래종료", label: "거래종료" }
+    { value: "거래종료", label: "거래종료" },
+    { value: "이월", label: "이월" }
 ];
 
 const MANAGER_OPTIONS = [
@@ -249,6 +255,9 @@ export const MeasurementTargetBusinessManagement: React.FC = () => {
     const [activeView, setActiveView] = useState<"list" | "integrity">("list");
     const { user } = useUser();
     const isAdmin = user?.role === "관리자";
+    const canCarryover = Boolean(user && hasPermission(user.role, "journal:write"));
+    const [carryoverSelection, setCarryoverSelection] = useState<Set<number> | null>(null);
+    const [carryoverRows, setCarryoverRows] = useState<CarryoverSelection[] | null>(null);
     const [loading, setLoading] = useState(false);
 
     // 다중 선택 상태 (최대 10개)
@@ -654,6 +663,10 @@ export const MeasurementTargetBusinessManagement: React.FC = () => {
         planManager: "",
         confirmedDate: "",
     });
+
+    useEffect(() => {
+        setCarryoverSelection(previous => previous === null ? null : new Set());
+    }, [filters]);
 
     const activePeriod = useRef(filters.yearPeriod);
     activePeriod.current = filters.yearPeriod;
@@ -1949,6 +1962,29 @@ export const MeasurementTargetBusinessManagement: React.FC = () => {
         );
     };
 
+    const carryoverCandidates = carryoverSelection === null ? [] : filteredData.filter(item =>
+        canCarryoverBusiness(item) && filters.yearPeriod === item.year + "-" + item.period
+    );
+    const selectedCarryoverRows = carryoverCandidates.filter(item => carryoverSelection?.has(Number(item.id)));
+    const allCarryoverSelected = carryoverCandidates.length > 0 && selectedCarryoverRows.length === carryoverCandidates.length;
+    const periodOptions = [...YEAR_PERIOD_OPTIONS];
+    if (!periodOptions.some(option => option.value === filters.yearPeriod)) {
+        const [year, period] = filters.yearPeriod.split("-");
+        periodOptions.push({ value: filters.yearPeriod, label: year + "년 " + period });
+    }
+
+    function canCarryoverBusiness(item: BusinessEntry) {
+        const status = item.is_registered_text || "미실시";
+        return isCarryoverPeriod(item.period) && !item.has_actual_measurement_journal
+            && !["transaction_ended", "거래종료", "거래 종료", "종료"].includes(item.management_status?.trim() || "")
+            && ["미실시", "미확정", "대기"].includes(status);
+    }
+
+    function openCarryover(items: BusinessEntry[]) {
+        setCarryoverRows(items.map(({ id, code, year, period, business_name }) =>
+            ({ id: Number(id), code, year, period, business_name })));
+    }
+
     if (activeView === "integrity") {
         const [yearText, period] = filters.yearPeriod.split("-");
         return <MeasurementTargetIntegrityPanel
@@ -1971,7 +2007,7 @@ export const MeasurementTargetBusinessManagement: React.FC = () => {
                             <div className="flex items-center gap-2 shrink-0">
                                 <span className="text-sm font-semibold whitespace-nowrap text-slate-700">측정년도/주기</span>
                                 <CustomDropdown
-                                    options={YEAR_PERIOD_OPTIONS}
+                                    options={periodOptions}
                                     value={filters.yearPeriod}
                                     onChange={(e) => setFilters(prev => ({ ...prev, yearPeriod: e.target.value }))}
                                     className="w-[195px] h-9"
@@ -2074,6 +2110,25 @@ export const MeasurementTargetBusinessManagement: React.FC = () => {
                             </span>
                         </h3>
 
+                        {canCarryover && (
+                            <div className="flex flex-wrap items-center gap-2">
+                                <Button variant="secondary" className="h-8 px-2.5 text-xs"
+                                    disabled={loading || (carryoverSelection !== null && selectedCarryoverRows.length === 0)}
+                                    onClick={() => carryoverSelection === null
+                                        ? setCarryoverSelection(new Set())
+                                        : openCarryover(selectedCarryoverRows)}>
+                                    {"일괄 이월 (" + selectedCarryoverRows.length + ")"}
+                                </Button>
+                                {carryoverSelection !== null && (
+                                    <>
+                                        <span className="text-xs text-slate-600">전체 선택은 현재 표시된 미실시 정기 사업장에 적용됩니다.</span>
+                                        <Button variant="secondary" className="h-8 px-2.5 text-xs"
+                                            onClick={() => setCarryoverSelection(null)}>선택 취소</Button>
+                                    </>
+                                )}
+                            </div>
+                        )}
+
                         {/* Center Action Buttons (Map & Geocoding) */}
                         <div className="flex items-center gap-2 flex-wrap justify-center">
                             <div className="flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] text-slate-600" title="사업장 코드 기준 좌표 현황">
@@ -2150,9 +2205,14 @@ export const MeasurementTargetBusinessManagement: React.FC = () => {
                             <input
                                 type="checkbox"
                                 className="h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
-                                checked={filteredData.length > 0 && filteredData.every(item => selectedBusinessIds.has(item.id))}
-                                onChange={handleToggleAllSelect}
-                                aria-label="전체 사업장 선택"
+                                checked={carryoverSelection !== null
+                                    ? allCarryoverSelected
+                                    : filteredData.length > 0 && filteredData.every(item => selectedBusinessIds.has(item.id))}
+                                disabled={carryoverSelection !== null && (loading || !carryoverCandidates.length)}
+                                onChange={carryoverSelection !== null
+                                    ? () => setCarryoverSelection(new Set(allCarryoverSelected ? [] : carryoverCandidates.map(item => Number(item.id))))
+                                    : handleToggleAllSelect}
+                                aria-label={carryoverSelection !== null ? "현재 목록의 이월 대상 전체 선택" : "전체 사업장 선택"}
                             />
                         </div>
                         <div className="py-3 text-center">No</div>
@@ -2240,6 +2300,7 @@ export const MeasurementTargetBusinessManagement: React.FC = () => {
                     ) : (
                         filteredData.map((item, index) => {
                             const isTerminated = item.is_registered_text === '거래종료' || item.is_registered_text === '종료';
+                            const carried = item.is_registered_text === "이월";
                             return (
                                 <div key={`${item.code}-${index}`} className={`group relative hover:bg-blue-50/40 grid items-center text-sm text-slate-700 py-1.5 transition-all duration-150 border-b border-slate-100 last:border-0 growable-row ${isTerminated ? 'opacity-50 grayscale-[0.3]' : ''}`} style={{ gridTemplateColumns: gridTemplateCols }}>
                                     {/* 표준 호버 인디케이터 바 */}
@@ -2249,9 +2310,21 @@ export const MeasurementTargetBusinessManagement: React.FC = () => {
                                         <input
                                             type="checkbox"
                                             className="h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
-                                            checked={selectedBusinessIds.has(item.id)}
-                                            onChange={() => handleToggleSelect(item.id)}
-                                            aria-label={`${item.business_name} 선택`}
+                                            checked={carryoverSelection?.has(Number(item.id)) ?? selectedBusinessIds.has(item.id)}
+                                            disabled={carryoverSelection !== null && (loading || !canCarryoverBusiness(item)
+                                                || filters.yearPeriod !== item.year + "-" + item.period)}
+                                            onChange={() => {
+                                                if (carryoverSelection === null) {
+                                                    handleToggleSelect(item.id);
+                                                    return;
+                                                }
+                                                const ids = new Set(carryoverSelection);
+                                                const id = Number(item.id);
+                                                if (ids.has(id)) ids.delete(id);
+                                                else ids.add(id);
+                                                setCarryoverSelection(ids);
+                                            }}
+                                            aria-label={item.business_name + (carryoverSelection !== null ? " 이월 선택" : " 선택")}
                                         />
                                     </div>
                                     <div className="text-center font-medium">{index + 1}</div>
@@ -2259,7 +2332,10 @@ export const MeasurementTargetBusinessManagement: React.FC = () => {
                                     {item.period}
                                 </div>
                                     <div className="px-1 text-center">
-                                        <select
+                                        {carried ? (
+                                            <span className="rounded bg-slate-100 px-2 py-1 text-xs font-medium text-slate-700"
+                                                title={item.carried_to_year + "년 " + item.carried_to_period}>이월</span>
+                                        ) : <select
                                             className={`w-full text-xs h-7 border-slate-200 rounded focus:border-indigo-500 focus:ring focus:ring-indigo-100 px-1 cursor-pointer ${(item.is_registered_text === '실시' || item.is_registered_text === '확정') ? 'bg-green-100 text-green-700 font-medium' :
                                                 (item.is_registered_text === '미실시' || item.is_registered_text === '미확정' || !item.is_registered_text) ? 'bg-yellow-100 text-yellow-800 font-medium' :
                                                     (item.is_registered_text === '거래종료' || item.is_registered_text === '종료' || item.is_registered_text === '거래 종료') ? 'bg-red-50 text-red-500 font-medium border-red-100' :
@@ -2283,7 +2359,7 @@ export const MeasurementTargetBusinessManagement: React.FC = () => {
                                             <option value="미실시" className="bg-white text-black">미실시</option>
                                             <option value="실시" className="bg-white text-black">실시</option>
                                             <option value="거래종료" className="bg-white text-black">거래종료</option>
-                                        </select>
+                                        </select>}
                                     </div>
                                 <div className="text-center text-xs px-1 flex items-center justify-center gap-1.5">
                                     <span title={item.sync_error_message || undefined} className={
@@ -2395,6 +2471,7 @@ export const MeasurementTargetBusinessManagement: React.FC = () => {
                                             <select
                                                 className="w-full text-xs h-7 border-slate-200 rounded focus:border-indigo-500 focus:ring focus:ring-indigo-100"
                                                 value={item.measurer_id || ""}
+                                                disabled={carried}
                                                 onChange={(e) => handleMeasurerChange(item, e.target.value)}
                                             >
                                                 <option value="">선택</option>
@@ -2411,11 +2488,12 @@ export const MeasurementTargetBusinessManagement: React.FC = () => {
                                             type="date"
                                             className="w-full text-xs h-7 border-slate-200 rounded focus:border-indigo-500 focus:ring focus:ring-indigo-100 bg-transparent text-center"
                                             value={item.measurement_date || ""}
+                                            disabled={carried}
                                             onChange={(e) => {
                                                 if (!e.target.validity.badInput) handleConfirmedDateChange(item, e.target.value);
                                             }}
                                         />
-                                        {item.measurement_date && (
+                                        {!carried && item.measurement_date && (
                                             <button
                                                 type="button"
                                                 className="min-h-11 rounded px-2 text-xs text-red-700 [@media(hover:hover)_and_(pointer:fine)]:hidden"
@@ -2444,7 +2522,7 @@ export const MeasurementTargetBusinessManagement: React.FC = () => {
                                         defaultValue={item.notes || ""}
                                         onBlur={(e) => {
                                             const newVal = e.target.value;
-                                            if (newVal !== (item.notes || "")) {
+                                            if (!carried && newVal !== (item.notes || "")) {
                                                 saveChanges(item.code, { notes: newVal });
                                             }
                                         }}
@@ -2482,12 +2560,15 @@ export const MeasurementTargetBusinessManagement: React.FC = () => {
             </Modal>
 
             <Modal
-                isOpen={isEditModalOpen}
+                isOpen={isEditModalOpen && !carryoverRows}
                 onClose={closeEditModal}
-                title="사업장 상세 정보 수정"
+                title={editingItem?.is_registered_text === "이월" ? "사업장 상세 정보" : "사업장 상세 정보 수정"}
                 size="lg"
-                headerActions={
-                    editingItem &&
+                headerActions={<div className="flex flex-wrap items-center gap-2">
+                    {canCarryover && editingItem && canCarryoverBusiness(editingItem) && (
+                        <Button variant="secondary" className="h-8" onClick={() => openCarryover([editingItem])}>이월</Button>
+                    )}
+                    {editingItem && editingItem.is_registered_text !== "이월" &&
                     editingItem.year === 2026 &&
                     editingItem.period === "하반기" &&
                     editingItem.document_generation_enabled === true &&
@@ -2498,15 +2579,22 @@ export const MeasurementTargetBusinessManagement: React.FC = () => {
                         documentGenerationEnabled={editingItem.document_generation_enabled}
                         hasActualMeasurementJournal={editingItem.has_actual_measurement_journal}
                     />
-                ) : undefined
-                }
+                ) : undefined}
+                </div>}
             >
                 <div className="p-6">
+                    {editingItem?.carried_to_year && editingItem.carried_to_period && (
+                        <p className="mb-4 rounded bg-slate-50 p-2 text-sm">
+                            이월 현황 <CarryoverSemesterDisplay sourceYear={editingItem.year} sourcePeriod={editingItem.period}
+                                year={editingItem.carried_to_year} period={editingItem.carried_to_period} />
+                        </p>
+                    )}
                     {editEnrichmentError && (
                         <p role="alert" className="mb-3 text-sm text-amber-700">
                             최신 사업장 보완자료를 불러오지 못했습니다. 현재 저장된 값을 확인해 주세요.
                         </p>
                     )}
+                    <fieldset disabled={editingItem?.is_registered_text === "이월"}>
                     <MeasurementTargetBusinessFormSections
                         mode="edit"
                         value={editForm}
@@ -2525,7 +2613,8 @@ export const MeasurementTargetBusinessManagement: React.FC = () => {
                             business_category: businessCategory,
                         }))}
                     />
-                    <div className="flex justify-between items-center mt-8 pt-4 border-t border-slate-200">
+                    </fieldset>
+                    {editingItem?.is_registered_text !== "이월" && <div className="flex justify-between items-center mt-8 pt-4 border-t border-slate-200">
                         <Button className="bg-red-600 hover:bg-red-700 text-white" onClick={handleDelete}>
                             삭제
                         </Button>
@@ -2544,9 +2633,23 @@ export const MeasurementTargetBusinessManagement: React.FC = () => {
                             <Button variant="secondary" onClick={closeEditModal}>취소</Button>
                             <Button variant="primary" onClick={handleSaveEdit}>저장</Button>
                         </div>
-                    </div>
+                    </div>}
                 </div>
             </Modal>
+
+            {carryoverRows && (
+                <TargetBusinessCarryover rows={carryoverRows}
+                        onClose={() => setCarryoverRows(null)}
+                        onDestination={({ year, period }) => {
+                            setCarryoverRows(null);
+                            setFilters(previous => ({ ...previous, yearPeriod: year + "-" + period }));
+                        }}
+                        onFinished={() => {
+                            if (isEditModalOpen) closeEditModal();
+                            setCarryoverSelection(null);
+                            void fetchData({ silent: true, ensureFresh: true });
+                        }} />
+            )}
 
             {/* New Registration Modal */}
             <Modal isOpen={isAddModalOpen} onClose={closeAddModal} title="신규 사업장 등록" size="lg">

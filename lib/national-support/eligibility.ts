@@ -105,6 +105,7 @@ export function canRequestNationalSupportLookup(input: NationalSupportLookupInpu
 }
 
 export function getNationalSupportDisplayStatus(input: NationalSupportLookupInput) {
+  if (input.is_registered === "이월") return "이월 · 제외";
   if (isAdHocMeasurement(input.period)) return "비대상";
   if (isConfirmedNationalSupportStatus(input.national_support_status)) {
     return input.national_support_status;

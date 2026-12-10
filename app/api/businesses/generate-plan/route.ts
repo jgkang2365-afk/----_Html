@@ -129,7 +129,6 @@ export async function POST(request: NextRequest) {
 
     // 4. 향후측정주기 기반으로 측정 대상 계획 수립
     const plans: any[] = [];
-    let planCount = 0;
 
     journalMapByCode.forEach((prevYearJournal: any) => {
       const code = prevYearJournal.code;
@@ -208,7 +207,6 @@ export async function POST(request: NextRequest) {
             last_measurement_date: latestDateStr,
             is_registered: "미실시",
           });
-          planCount++;
         }
       }
     });
@@ -224,14 +222,17 @@ export async function POST(request: NextRequest) {
     const codes = plans.map((p) => p.code);
     const { data: existingPlans, error: existingPlansError } = await supabase
       .from("measurement_target_business")
-      .select("code, journal_id, is_registered")
+      .select("code, journal_id, is_registered, carried_from_target_id")
       .eq("year", targetYear)
       .eq("period", period)
       .in("code", codes);
 
     if (existingPlansError) {
       console.error("기존 계획 조회 오류:", existingPlansError);
+      return NextResponse.json({ error: "기존 계획을 확인할 수 없습니다." }, { status: 500 });
     }
+    const carriedCodes = new Set((existingPlans ?? []).filter(plan => plan.is_registered === "이월" || plan.carried_from_target_id)
+      .map(plan => plan.code));
 
     const existingPlanMap = new Map<string, { journal_id: number | null; is_registered: string }>();
     if (existingPlans) {
@@ -289,13 +290,12 @@ export async function POST(request: NextRequest) {
     });
 
     // 8. UPSERT (기존 항목은 업데이트, 신규 항목은 생성)
+    const writablePlans = plans.filter(plan => !carriedCodes.has(plan.code));
+    if (!writablePlans.length) {
+      return NextResponse.json({ success: true, message: "이월된 계획을 보존했습니다.", count: 0, plans: [] });
+    }
     const { data: upsertedPlans, error: upsertError } = await supabase
-      .from("measurement_target_business")
-      .upsert(plans, {
-        onConflict: "code,year,period",
-        ignoreDuplicates: false,
-      })
-      .select();
+      .rpc("write_generated_measurement_target_plans", { p_plans: writablePlans });
 
     if (upsertError) {
       console.error("계획 저장 오류:", upsertError);
@@ -308,7 +308,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({
       success: true,
       message: "측정 대상 사업장 계획이 생성/업데이트되었습니다.",
-      count: planCount,
+      count: upsertedPlans?.length ?? 0,
       plans: upsertedPlans,
     });
   } catch (error) {

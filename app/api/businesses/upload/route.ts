@@ -205,6 +205,16 @@ export async function POST(request: NextRequest) {
                     delete (upsertData as any).business_number;
                     delete (upsertData as any).is_registered_text;
 
+                    const { data: existing, error: lookupError } = await supabase
+                        .from("measurement_target_business")
+                        .select("is_registered, carried_from_target_id")
+                        .eq("code", upsertData.code).eq("year", upsertData.year).eq("period", upsertData.period)
+                        .maybeSingle();
+                    if (lookupError) throw lookupError;
+                    if (existing?.is_registered === "이월" || existing?.carried_from_target_id || upsertData.is_registered === "이월") {
+                        throw new Error(code + ": 이월 이력이 있는 사업장은 업로드로 처리할 수 없습니다.");
+                    }
+
                     const { error } = await supabase
                         .from("measurement_target_business")
                         .upsert(upsertData, { onConflict: "code,year,period" });

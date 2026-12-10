@@ -36,7 +36,7 @@ async function getContext(businessId: number) {
     .eq("id", businessId)
     .maybeSingle();
   if (targetError) throw targetError;
-  if (!target) throw new Error("DOCUMENT_TARGET_NOT_FOUND");
+  if (!target || target.is_registered === "이월") throw new Error("DOCUMENT_TARGET_NOT_FOUND");
 
   const { data: businessInfo, error: businessInfoError } = await admin
     .from("business_info")

@@ -1,0 +1,142 @@
+-- Run with psql -v ON_ERROR_STOP=1 on the isolated synthetic stack.
+BEGIN;
+
+CREATE FUNCTION pg_temp.raise_carryover_fixture_error()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.code = 'T_CARRY_FAIL' AND NEW.carried_from_target_id IS NOT NULL THEN
+    RAISE EXCEPTION 'Synthetic destination save failure';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+CREATE TRIGGER raise_carryover_fixture_error BEFORE INSERT ON public.measurement_target_business
+  FOR EACH ROW EXECUTE FUNCTION pg_temp.raise_carryover_fixture_error();
+
+DO $$
+DECLARE
+  today date := (now() AT TIME ZONE 'Asia/Seoul')::date;
+  src_year integer := extract(year FROM today);
+  src_period text := CASE WHEN extract(month FROM today) < 7 THEN '상반기' ELSE '하반기' END;
+  dest_year integer := src_year + CASE WHEN src_period = '하반기' THEN 1 ELSE 0 END;
+  dest_period text := CASE WHEN src_period = '하반기' THEN '상반기' ELSE '하반기' END;
+  targets jsonb;
+  safe_id bigint;
+  dest_id bigint;
+  reservation_id uuid;
+  output jsonb;
+  row public.measurement_target_business;
+BEGIN
+  ASSERT NOT has_function_privilege('anon','public.carry_measurement_targets(jsonb,integer,text,boolean)','execute');
+  ASSERT NOT has_function_privilege('authenticated','public.carry_measurement_targets(jsonb,integer,text,boolean)','execute');
+  ASSERT has_function_privilege('service_role','public.carry_measurement_targets(jsonb,integer,text,boolean)','execute');
+
+  INSERT INTO public.business_info(code,business_name)
+  VALUES ('T_CARRY_OK','이월 합성 등록'), ('T_CARRY_JOURNAL','일지 합성 등록'),
+         ('T_CARRY_DUP','중복 합성 등록'), ('T_CARRY_FAIL','실패 합성 등록'),
+         ('T_CARRY_DATE','일정 합성 등록'), ('T_CARRY_STOP','종료 합성 등록'),
+         ('T_CARRY_ACTIVE','자동화 작업 합성 등록'), ('T_CARRY_EFFECT','신청 이력 합성 등록');
+  INSERT INTO public.measurement_target_business
+    (code, year, period, business_name, is_registered, measurer_id, plan_manager,
+     future_measurement_period, future_measurement_date, manager_name, manager_mobile, address)
+  SELECT code, src_year, src_period, business_name,
+    CASE WHEN code = 'T_CARRY_STOP' THEN '거래종료' ELSE '미실시' END,
+    9001, '합성 계획담당', 24, today + 30, '합성 업무담당', '01024135791', '합성 소재지'
+  FROM public.business_info WHERE code IN
+    ('T_CARRY_OK','T_CARRY_JOURNAL','T_CARRY_DUP','T_CARRY_FAIL','T_CARRY_DATE','T_CARRY_STOP','T_CARRY_ACTIVE','T_CARRY_EFFECT');
+  UPDATE public.measurement_target_business SET measurement_date = (today + 14)::text WHERE code = 'T_CARRY_DATE';
+  UPDATE public.measurement_target_business SET document_generation_enabled = true WHERE code = 'T_CARRY_OK';
+  UPDATE public.measurement_target_business SET is_registered = '미실시', management_status = 'transaction_ended'
+    WHERE code = 'T_CARRY_STOP';
+  INSERT INTO public.measurement_target_business(code,year,period,business_name,is_registered,notes)
+    VALUES ('T_CARRY_DUP',dest_year,dest_period,'기존 목적 행','미실시','중복 원본 보존');
+  INSERT INTO public.measurement_journal(code,measurement_year,measurement_period,designated_office,business_name)
+    VALUES ('T_CARRY_JOURNAL',src_year,src_period,'합성','현재 반기 일지'),
+           ('T_CARRY_OK',src_year - 1,src_period,'합성','과거 반기 일지');
+  INSERT INTO public.preliminary_survey(code,year,period,business_name,measurement_date,sequence_number)
+    VALUES ('T_CARRY_OK',src_year,src_period,'보존된 예비조사',today - 4,990921);
+
+  SELECT id INTO STRICT safe_id FROM public.measurement_target_business WHERE code = 'T_CARRY_OK';
+  INSERT INTO public.automation_jobs(job_type,idempotency_key,request_payload,available_at)
+    VALUES ('NATIONAL_SUPPORT','T_CARRY_OK:reservation',
+      jsonb_build_object('schedule','d2','target_id',safe_id,'code','T_CARRY_OK','year',src_year,'period',src_period),
+      now() + interval '1 day') RETURNING id INTO reservation_id;
+
+  INSERT INTO public.automation_jobs(job_type,idempotency_key,target_key,request_payload,status,effect_started_at)
+    SELECT 'NATIONAL_SUPPORT', t.code || ':direct', 'national-support:' || t.id,
+      jsonb_build_object('intent','direct','target_id',t.id,'code',t.code,'year',t.year,'period',t.period),
+      CASE WHEN t.code = 'T_CARRY_ACTIVE' THEN 'PENDING' ELSE 'CONFIRM_REQUIRED' END,
+      CASE WHEN t.code = 'T_CARRY_EFFECT' THEN now() END
+    FROM public.measurement_target_business t WHERE t.code IN ('T_CARRY_ACTIVE','T_CARRY_EFFECT');
+
+  SELECT jsonb_agg(jsonb_build_object('id',t.id,'code',t.code,'year',t.year,'period',t.period))
+    INTO targets FROM public.measurement_target_business t
+    WHERE t.year = src_year AND t.period = src_period AND t.code IN
+      ('T_CARRY_OK','T_CARRY_JOURNAL','T_CARRY_DUP','T_CARRY_FAIL','T_CARRY_DATE','T_CARRY_STOP','T_CARRY_ACTIVE','T_CARRY_EFFECT');
+
+  SELECT jsonb_agg(r) INTO output FROM public.carry_measurement_targets(targets,dest_year,dest_period,false) r;
+  ASSERT jsonb_array_length(output) = 8, 'All rows receive a preview';
+  ASSERT (SELECT count(*) FROM jsonb_array_elements(output) v WHERE v->>'result' = 'eligible') = 2, 'Preview eligibility';
+  ASSERT NOT EXISTS (SELECT 1 FROM public.measurement_target_business WHERE carried_from_target_id = safe_id), 'Preview is read-only';
+
+  SELECT jsonb_agg(r) INTO output FROM public.carry_measurement_targets(targets,dest_year,dest_period,true) r;
+  ASSERT (SELECT count(*) FROM jsonb_array_elements(output) v WHERE v->>'result' = 'carried') = 1;
+  ASSERT (SELECT count(*) FROM jsonb_array_elements(output) v WHERE v->>'result' = 'excluded') = 6;
+  ASSERT EXISTS (SELECT 1 FROM jsonb_array_elements(output) v WHERE v->>'reason' LIKE '진행 중인 자동화%');
+  ASSERT EXISTS (SELECT 1 FROM jsonb_array_elements(output) v WHERE v->>'reason' LIKE '건강디딤돌 신청%');
+  ASSERT (SELECT count(*) FROM jsonb_array_elements(output) v WHERE v->>'result' = 'failed') = 1;
+  ASSERT (SELECT count(*) FROM public.measurement_target_business WHERE code = 'T_CARRY_FAIL' AND is_registered = '미실시') = 1,
+    'Failure leaves the source and destination consistent';
+  ASSERT (SELECT notes FROM public.measurement_target_business WHERE code = 'T_CARRY_DUP' AND year = dest_year AND period = dest_period) = '중복 원본 보존';
+
+  SELECT * INTO STRICT row FROM public.measurement_target_business WHERE id = safe_id;
+  ASSERT row.is_registered = '이월' AND row.carried_to_year = dest_year AND row.carried_to_period = dest_period;
+  ASSERT row.future_measurement_date IS NOT NULL, 'Original forecast is retained';
+  ASSERT NOT row.document_generation_enabled, 'New document execution is disabled for the historic source';
+  ASSERT NOT public.national_support_d2_target_is_eligible(row), 'Original cannot reserve a D-2 lookup';
+  ASSERT (SELECT status FROM public.automation_jobs WHERE id = reservation_id) = 'CANCELLED', 'Existing unstarted reservation is cancelled';
+  ASSERT EXISTS (SELECT 1 FROM public.preliminary_survey WHERE code = 'T_CARRY_OK' AND business_name = '보존된 예비조사');
+  ASSERT EXISTS (SELECT 1 FROM public.measurement_journal WHERE code = 'T_CARRY_OK' AND measurement_year = src_year - 1);
+
+  SELECT * INTO STRICT row FROM public.measurement_target_business WHERE carried_from_target_id = safe_id;
+  dest_id := row.id;
+  ASSERT row.year = dest_year AND row.period = dest_period AND row.is_registered = '미실시';
+  ASSERT row.future_measurement_period = 24 AND row.plan_manager = '합성 계획담당' AND row.measurer_id = 9001;
+  ASSERT row.manager_name = '합성 업무담당' AND row.manager_mobile = '01024135791' AND row.address = '합성 소재지';
+  ASSERT row.measurement_date IS NULL AND row.future_measurement_date IS NULL AND row.link_measurer_id IS NULL
+    AND row.collaborators IS NULL AND coalesce(row.daily_staff,'[]') = '[]'
+    AND row.national_support_status IS NULL;
+  ASSERT public.national_support_d2_target_is_eligible(row), 'Destination supports normal D-2 lifecycle';
+  ASSERT NOT EXISTS (
+    SELECT 1 FROM public.write_generated_measurement_target_plans(jsonb_build_array(
+      jsonb_build_object('code','T_CARRY_OK','year',src_year,'period',src_period,
+        'business_name','생성으로 변경하면 안됨','is_registered','미실시','completion_status','미완료'),
+      jsonb_build_object('code','T_CARRY_OK','year',dest_year,'period',dest_period,
+        'business_name','생성으로 변경하면 안됨','is_registered','미실시','completion_status','미완료')
+    ))
+  ), 'Plan regeneration never overwrites either side of carryover';
+  UPDATE public.measurement_target_business SET measurement_date = (today + 10)::text WHERE id = dest_id;
+  ASSERT EXISTS (SELECT 1 FROM public.automation_jobs j
+    WHERE j.request_payload->>'target_id' = dest_id::text AND j.status = 'PENDING');
+
+  targets := jsonb_build_array(jsonb_build_object('id',safe_id,'code','T_CARRY_OK','year',src_year,'period',src_period));
+  ASSERT (SELECT result FROM public.carry_measurement_targets(targets,dest_year,dest_period,false)) = 'excluded';
+  ASSERT (SELECT result FROM public.carry_measurement_targets(targets,dest_year,dest_period,true)) = 'carried';
+  ASSERT (SELECT count(*) FROM public.measurement_target_business WHERE carried_from_target_id = safe_id) = 1, 'Identical retry is idempotent';
+
+  BEGIN
+    INSERT INTO public.measurement_journal(code,measurement_year,measurement_period,designated_office,business_name)
+      VALUES ('T_CARRY_OK',src_year,src_period,'합성','차단되어야 하는 일지');
+    RAISE EXCEPTION 'Journal was registered on a carried source';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+  BEGIN
+    UPDATE public.measurement_target_business SET is_registered = '미실시' WHERE id = safe_id;
+    RAISE EXCEPTION 'Source was reopened';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+END
+$$;
+
+ROLLBACK;

@@ -2093,7 +2093,7 @@ export async function syncMeasurementBusiness(
 
           const { data: existingTargets, error: existingTargetsError } = await supabase
             .from("measurement_target_business")
-            .select("code, year, period, manager_name, manager_mobile, manager_email")
+            .select("code, year, period, manager_name, manager_mobile, manager_email, is_registered, carried_from_target_id")
             .in("code", batchCodes)
             .in("year", batchYears)
             .in("period", batchPeriods);
@@ -2109,7 +2109,10 @@ export async function syncMeasurementBusiness(
           const hasUserValue = (value: unknown) =>
             value !== null && value !== undefined && String(value).trim() !== "";
 
-          const protectedBatch = batch.map(row => {
+          const protectedBatch = batch.filter(row => {
+            const existing = existingTargetMap.get(contactKey(row));
+            return existing?.is_registered !== "이월" && !existing?.carried_from_target_id;
+          }).map(row => {
             const existing = existingTargetMap.get(contactKey(row)) as any;
             if (!existing) return row;
 
@@ -2121,6 +2124,7 @@ export async function syncMeasurementBusiness(
             };
           });
 
+          if (!protectedBatch.length) continue;
           const { error: targetUpsertError } = await supabase
             .from("measurement_target_business")
             .upsert(protectedBatch, {

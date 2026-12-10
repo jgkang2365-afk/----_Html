@@ -541,13 +541,16 @@ export async function PATCH(request: NextRequest) {
     let existingCode: string | null = null;
 
     if (id || (code && year && period)) {
-      let bQuery = supabase.from("measurement_target_business").select("id, code, measurement_date, business_name, address, coordinate_locked, measurer_id, link_measurer_id, collaborators, daily_staff, business_type, process_changed, period, year");
+      let bQuery = supabase.from("measurement_target_business").select("id, code, measurement_date, business_name, address, coordinate_locked, measurer_id, link_measurer_id, collaborators, daily_staff, business_type, process_changed, period, year, is_registered");
       if (id) {
         bQuery = bQuery.eq("id", id);
       } else if (code && year && period) {
         bQuery = bQuery.eq("code", code).eq("year", year).eq("period", period);
       }
       const { data: oldData } = await bQuery.maybeSingle();
+      if (oldData?.is_registered === "이월") {
+        return NextResponse.json({ error: "이월된 원본 사업장은 수정할 수 없습니다." }, { status: 409 });
+      }
       if (oldData) {
         existingDate = oldData.measurement_date;
         businessNameForNote = oldData.business_name;

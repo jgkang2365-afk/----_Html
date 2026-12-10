@@ -67,7 +67,7 @@ async function loadSnapshot(supabase: any, measurementDate: string, mode: "displ
   for (let offset = 0; ; offset += pageSize) {
     const { data, error } = await supabase.from("measurement_target_business")
       .select("id, code, year, period, business_name, address, measurement_date, measurement_end_date, daily_staff, collaborators, measurer_id, business_type, preliminary_survey_rule_type, updated_at")
-      .in("year", [year - 1, year, year + 1]).order("id")
+      .in("year", [year - 1, year, year + 1]).or("is_registered.is.null,is_registered.neq.이월").order("id")
       .range(offset, offset + pageSize - 1);
     if (error) throw error;
     candidates.push(...(data ?? []));
