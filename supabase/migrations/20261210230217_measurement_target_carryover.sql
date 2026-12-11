@@ -1,4 +1,9 @@
 -- A source is retained as history. Its destination is an ordinary active target.
+-- Canonical production fields also needed on older local migration replays.
+ALTER TABLE public.measurement_target_business
+  ADD COLUMN IF NOT EXISTS previous_measurement_date date,
+  ADD COLUMN IF NOT EXISTS previous_measurement_period text;
+
 ALTER TABLE public.measurement_target_business
   ADD COLUMN carried_to_year integer,
   ADD COLUMN carried_to_period varchar(10),
@@ -153,7 +158,7 @@ BEGIN
         WHEN destination_rank <= source_rank THEN '목적 주기는 원본 반기보다 이후여야 합니다.'
         WHEN source.is_registered = '이월' THEN '이미 이월된 사업장입니다.'
         WHEN nullif(btrim(source.code),'') IS NULL THEN '사업장 코드가 없습니다.'
-        WHEN source.journal_id IS NOT NULL OR EXISTS (
+        WHEN EXISTS (
           SELECT 1 FROM public.measurement_journal j
           WHERE j.code = source.code AND j.measurement_year = source.year AND j.measurement_period = source.period
         ) THEN '원본 주기에 등록된 측정일지가 있습니다.'
@@ -168,7 +173,7 @@ BEGIN
         WHEN EXISTS (SELECT 1 FROM public.measurement_journal j
           WHERE j.code = source.code AND j.measurement_year = p_year AND j.measurement_period = p_period)
           THEN '목적 주기에 등록된 측정일지가 있습니다.'
-        WHEN source.measurement_date IS NOT NULL OR source.measurement_start_date IS NOT NULL
+        WHEN nullif(btrim(source.measurement_date),'') IS NOT NULL
           OR source.measurement_end_date IS NOT NULL
           OR (source.daily_staff IS NOT NULL AND source.daily_staff NOT IN ('null'::jsonb, '[]'::jsonb))
           OR nullif(btrim(to_jsonb(source)->>'google_event_id'),'') IS NOT NULL
@@ -199,19 +204,19 @@ BEGIN
       ELSIF reason IS NULL THEN
         INSERT INTO public.measurement_target_business (
           code, year, period, business_name, business_number, total_employees, address,
-          office_jurisdiction, designated_office, business_category, business_type, process_changed,
-          preliminary_survey_rule_type, representative_name, industrial_accident_number, commencement_number,
+          office_jurisdiction, business_category, business_type, process_changed,
+          preliminary_survey_rule_type, requires_field_preliminary_survey, representative_name, industrial_accident_number, commencement_number,
           phone, fax, invoice_email, manager_name, manager_mobile, manager_phone, manager_email,
-          plan_manager, measurer, measurer_id, management_status, notes, future_measurement_period,
-          last_measurement_date, plan_based_year, plan_based_period, is_registered, completion_status,
+          plan_manager, measurer_id, management_status, notes, future_measurement_period,
+          previous_measurement_date, previous_measurement_period, is_registered,
           national_support_status, sync_status, document_generation_enabled, carried_from_target_id
         ) VALUES (
           source.code, p_year, p_period, source.business_name, source.business_number, source.total_employees, source.address,
-          source.office_jurisdiction, source.designated_office, source.business_category, source.business_type, source.process_changed,
-          source.preliminary_survey_rule_type, source.representative_name, source.industrial_accident_number, source.commencement_number,
+          source.office_jurisdiction, source.business_category, source.business_type, source.process_changed,
+          source.preliminary_survey_rule_type, source.requires_field_preliminary_survey, source.representative_name, source.industrial_accident_number, source.commencement_number,
           source.phone, source.fax, source.invoice_email, source.manager_name, source.manager_mobile, source.manager_phone, source.manager_email,
-          source.plan_manager, source.measurer, source.measurer_id, source.management_status, source.notes, source.future_measurement_period,
-          source.last_measurement_date, source.plan_based_year, source.plan_based_period, '미실시', '미완료',
+          source.plan_manager, source.measurer_id, source.management_status, source.notes, source.future_measurement_period,
+          source.previous_measurement_date, source.previous_measurement_period, '미실시',
           CASE WHEN p_period IN ('상반기(수시)','하반기(수시)') THEN '비대상' ELSE NULL END,
           CASE WHEN p_period IN ('상반기(수시)','하반기(수시)') THEN '성공' ELSE '대기' END,
           false, source.id
@@ -253,16 +258,16 @@ RETURNS SETOF public.measurement_target_business
 LANGUAGE sql SECURITY INVOKER SET search_path = '' AS $$
   INSERT INTO public.measurement_target_business AS existing (
     code, year, period, business_name, business_number, total_employees, address, office_jurisdiction,
-    plan_manager, measurement_start_date, measurement_end_date, completion_status, national_support_status,
-    manager_name, manager_mobile, manager_phone, plan_based_year, plan_based_period, future_measurement_period,
-    last_measurement_date, is_registered, journal_id, registered_at
+    plan_manager, measurement_date, measurement_end_date, national_support_status,
+    manager_name, manager_mobile, manager_phone, previous_measurement_date, previous_measurement_period,
+    future_measurement_period, is_registered
   )
   SELECT
     plan.code, plan.year, plan.period, plan.business_name, plan.business_number, plan.total_employees,
-    plan.address, plan.office_jurisdiction, plan.plan_manager, plan.measurement_start_date, plan.measurement_end_date,
-    plan.completion_status, plan.national_support_status, plan.manager_name, plan.manager_mobile, plan.manager_phone,
-    plan.plan_based_year, plan.plan_based_period, plan.future_measurement_period, plan.last_measurement_date,
-    plan.is_registered, plan.journal_id, plan.registered_at
+    plan.address, plan.office_jurisdiction, plan.plan_manager, plan.measurement_date, plan.measurement_end_date,
+    plan.national_support_status, plan.manager_name, plan.manager_mobile, plan.manager_phone,
+    plan.previous_measurement_date, plan.previous_measurement_period, plan.future_measurement_period,
+    plan.is_registered
   FROM jsonb_populate_recordset(NULL::public.measurement_target_business, p_plans) plan
   ORDER BY plan.code
   ON CONFLICT (code, year, period) DO UPDATE SET
@@ -272,20 +277,20 @@ LANGUAGE sql SECURITY INVOKER SET search_path = '' AS $$
     address = excluded.address,
     office_jurisdiction = excluded.office_jurisdiction,
     plan_manager = excluded.plan_manager,
-    measurement_start_date = excluded.measurement_start_date,
-    measurement_end_date = excluded.measurement_end_date,
-    completion_status = excluded.completion_status,
-    national_support_status = excluded.national_support_status,
+    -- Preserve current-period scheduling and support on regeneration.
+    measurement_date = coalesce(nullif(existing.measurement_date, ''), excluded.measurement_date),
+    measurement_end_date = coalesce(existing.measurement_end_date, excluded.measurement_end_date),
+    national_support_status = existing.national_support_status,
     manager_name = excluded.manager_name,
     manager_mobile = excluded.manager_mobile,
     manager_phone = excluded.manager_phone,
-    plan_based_year = excluded.plan_based_year,
-    plan_based_period = excluded.plan_based_period,
+    previous_measurement_date = excluded.previous_measurement_date,
+    previous_measurement_period = excluded.previous_measurement_period,
     future_measurement_period = excluded.future_measurement_period,
-    last_measurement_date = excluded.last_measurement_date,
-    is_registered = excluded.is_registered,
-    journal_id = coalesce(excluded.journal_id, existing.journal_id),
-    registered_at = coalesce(excluded.registered_at, existing.registered_at)
+    is_registered = CASE
+      WHEN existing.is_registered IN ('거래종료', '거래 종료', '종료') THEN existing.is_registered
+      WHEN excluded.is_registered = '실시' THEN excluded.is_registered
+      ELSE coalesce(existing.is_registered, excluded.is_registered) END
   WHERE existing.is_registered IS DISTINCT FROM '이월' AND existing.carried_from_target_id IS NULL
   RETURNING existing.*;
 $$;

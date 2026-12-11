@@ -46,7 +46,10 @@ BEGIN
   FROM public.business_info WHERE code IN
     ('T_CARRY_OK','T_CARRY_JOURNAL','T_CARRY_DUP','T_CARRY_FAIL','T_CARRY_DATE','T_CARRY_STOP','T_CARRY_ACTIVE','T_CARRY_EFFECT');
   UPDATE public.measurement_target_business SET measurement_date = (today + 14)::text WHERE code = 'T_CARRY_DATE';
-  UPDATE public.measurement_target_business SET document_generation_enabled = true WHERE code = 'T_CARRY_OK';
+  UPDATE public.measurement_target_business SET document_generation_enabled = true,
+    preliminary_survey_rule_type = 'general_new', requires_field_preliminary_survey = true,
+    previous_measurement_date = today - 180, previous_measurement_period = '상반기'
+    WHERE code = 'T_CARRY_OK';
   UPDATE public.measurement_target_business SET is_registered = '미실시', management_status = 'transaction_ended'
     WHERE code = 'T_CARRY_STOP';
   INSERT INTO public.measurement_target_business(code,year,period,business_name,is_registered,notes)
@@ -103,6 +106,8 @@ BEGIN
   dest_id := row.id;
   ASSERT row.year = dest_year AND row.period = dest_period AND row.is_registered = '미실시';
   ASSERT row.future_measurement_period = 24 AND row.plan_manager = '합성 계획담당' AND row.measurer_id = 9001;
+  ASSERT row.preliminary_survey_rule_type = 'general_new' AND row.requires_field_preliminary_survey;
+  ASSERT row.previous_measurement_date = today - 180 AND row.previous_measurement_period = '상반기';
   ASSERT row.manager_name = '합성 업무담당' AND row.manager_mobile = '01024135791' AND row.address = '합성 소재지';
   ASSERT row.measurement_date IS NULL AND row.future_measurement_date IS NULL AND row.link_measurer_id IS NULL
     AND row.collaborators IS NULL AND coalesce(row.daily_staff,'[]') = '[]'
@@ -111,9 +116,9 @@ BEGIN
   ASSERT NOT EXISTS (
     SELECT 1 FROM public.write_generated_measurement_target_plans(jsonb_build_array(
       jsonb_build_object('code','T_CARRY_OK','year',src_year,'period',src_period,
-        'business_name','생성으로 변경하면 안됨','is_registered','미실시','completion_status','미완료'),
+        'business_name','생성으로 변경하면 안됨','is_registered','미실시'),
       jsonb_build_object('code','T_CARRY_OK','year',dest_year,'period',dest_period,
-        'business_name','생성으로 변경하면 안됨','is_registered','미실시','completion_status','미완료')
+        'business_name','생성으로 변경하면 안됨','is_registered','미실시')
     ))
   ), 'Plan regeneration never overwrites either side of carryover';
   UPDATE public.measurement_target_business SET measurement_date = (today + 10)::text WHERE id = dest_id;
@@ -261,6 +266,31 @@ BEGIN
       WHEN 'T_ADHOC_PRELIM' THEN '원본 주기에 진행 중인 예비조사%'
       WHEN 'T_ADHOC_JOB' THEN '진행 중인 자동화%' END, exclusion;
   END LOOP;
+END
+$$;
+
+-- Verify ordinary plan generation against the production columns.
+DO $$
+DECLARE
+  y integer := extract(year FROM now())::integer + 2;
+  payload jsonb;
+  target public.measurement_target_business;
+BEGIN
+  INSERT INTO public.business_info(code,business_name) VALUES ('T_PLAN_CANON','합성 일반 계획');
+  payload := jsonb_build_array(jsonb_build_object(
+    'code','T_PLAN_CANON','year',y,'period','상반기','business_name','합성 일반 계획',
+    'previous_measurement_date',make_date(y-1,12,1),'previous_measurement_period','하반기',
+    'future_measurement_period',6,'is_registered','미실시'));
+  SELECT * INTO STRICT target FROM public.write_generated_measurement_target_plans(payload);
+  ASSERT target.previous_measurement_date = make_date(y-1,12,1)
+    AND target.previous_measurement_period = '하반기' AND target.is_registered = '미실시';
+  UPDATE public.measurement_target_business SET measurement_date = make_date(y,5,1)::text,
+    measurement_end_date = make_date(y,5,2), is_registered = '실시', national_support_status = '비대상'
+    WHERE id = target.id;
+  SELECT * INTO STRICT target FROM public.write_generated_measurement_target_plans(payload);
+  ASSERT target.measurement_date = make_date(y,5,1)::text AND target.measurement_end_date = make_date(y,5,2)
+    AND target.is_registered = '실시' AND target.national_support_status = '비대상',
+    'Regeneration preserves existing period-specific scheduling and support status';
 END
 $$;
 

@@ -19,7 +19,6 @@ import {
   resolveLaborOfficeAddressFromDirectory,
 } from "@/lib/labor-offices/address-resolver";
 import { normalizeAddress, normalizeString } from "@/lib/utils/data-utils";
-import { normalizeBusinessStatus } from "@/lib/utils/sync-helper";
 
 export async function POST(request: NextRequest) {
   try {
@@ -194,17 +193,16 @@ export async function POST(request: NextRequest) {
             address: address,
             office_jurisdiction: officeJurisdiction,
             plan_manager: planManager, // Renamed from measurer and using new source
-            measurement_start_date: null,
+            measurement_date: null,
             measurement_end_date: null,
-            completion_status: "미완료",
-            national_support_status: prevYearJournal.national_support_status || null,
+            // Previous-period status is not current-period eligibility evidence.
+            national_support_status: null,
             manager_name: prevYearJournal.manager_name || null,
             manager_mobile: prevYearJournal.manager_mobile || null,
             manager_phone: prevYearJournal.phone || null,
-            plan_based_year: prevYear,
-            plan_based_period: prevYearJournal.measurement_period,
+            previous_measurement_date: latestDateStr,
+            previous_measurement_period: prevYearJournal.measurement_period,
             future_measurement_period: futurePeriod,
-            last_measurement_date: latestDateStr,
             is_registered: "미실시",
           });
         }
@@ -222,7 +220,7 @@ export async function POST(request: NextRequest) {
     const codes = plans.map((p) => p.code);
     const { data: existingPlans, error: existingPlansError } = await supabase
       .from("measurement_target_business")
-      .select("code, journal_id, is_registered, carried_from_target_id")
+      .select("code, is_registered, carried_from_target_id")
       .eq("year", targetYear)
       .eq("period", period)
       .in("code", codes);
@@ -234,26 +232,17 @@ export async function POST(request: NextRequest) {
     const carriedCodes = new Set((existingPlans ?? []).filter(plan => plan.is_registered === "이월" || plan.carried_from_target_id)
       .map(plan => plan.code));
 
-    const existingPlanMap = new Map<string, { journal_id: number | null; is_registered: string }>();
-    if (existingPlans) {
-      existingPlans.forEach((plan: any) => {
-        existingPlanMap.set(plan.code, {
-          journal_id: plan.journal_id,
-          is_registered: plan.is_registered,
-        });
-      });
-    }
-
     // 6. 등록된 측정일지 조회 (진행 상황 반영)
     const { data: registeredJournals, error: registeredJournalsError } = await supabase
       .from("measurement_journal")
-      .select("id, code, measurement_start_date, measurement_end_date, completion_status, measurer, national_support_status, manager_name, manager_mobile, phone")
+      .select("code, measurement_start_date, measurement_end_date, national_support_status, manager_name, manager_mobile, phone")
       .eq("measurement_year", targetYear)
       .eq("measurement_period", period)
       .in("code", codes);
 
     if (registeredJournalsError) {
       console.error("등록된 측정일지 조회 오류:", registeredJournalsError);
+      return NextResponse.json({ error: "등록된 측정일지를 확인할 수 없습니다." }, { status: 500 });
     }
 
     const registeredJournalMap = new Map<string, any>();
@@ -266,26 +255,16 @@ export async function POST(request: NextRequest) {
     // 7. 계획 데이터 업데이트 (등록 여부 반영)
     plans.forEach((plan) => {
       const journal = registeredJournalMap.get(plan.code);
-      const existing = existingPlanMap.get(plan.code);
 
       if (journal) {
-        plan.journal_id = journal.id;
         plan.is_registered = "실시";
-        plan.registered_at = new Date().toISOString();
-        plan.measurement_start_date = journal.measurement_start_date;
-        plan.measurement_end_date = journal.measurement_end_date;
-        // plan.completion_status removed
-        // plan.measurer = journal.measurer || plan.measurer; // 원본 계획의 담당자 유지 (측정자 덮어쓰기 방지)
-        plan.national_support_status = journal.national_support_status || plan.national_support_status;
+        plan.measurement_date = journal.measurement_start_date || null;
+        plan.measurement_end_date = journal.measurement_end_date || null;
+        plan.national_support_status = ["대상", "비대상"].includes(journal.national_support_status)
+          ? journal.national_support_status : null;
         plan.manager_name = journal.manager_name || plan.manager_name;
         plan.manager_mobile = journal.manager_mobile || plan.manager_mobile;
         plan.manager_phone = journal.phone || plan.manager_phone;
-      } else if (existing) {
-        // 기존 계획이 있고 등록된 측정일지가 있는 경우
-        if (existing.journal_id) {
-          plan.journal_id = existing.journal_id;
-          plan.is_registered = existing.is_registered;
-        }
       }
     });
 
