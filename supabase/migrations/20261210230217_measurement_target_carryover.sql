@@ -9,11 +9,11 @@ ALTER TABLE public.measurement_target_business
   ADD CONSTRAINT measurement_target_carryover_state_check CHECK (
     (carried_to_year IS NULL AND carried_to_period IS NULL)
     OR (is_registered IS NOT DISTINCT FROM '이월'
-      AND carried_to_year IS NOT NULL AND carried_to_period IN ('상반기', '하반기')
-      AND period IN ('상반기', '하반기')
+      AND carried_to_year IS NOT NULL AND carried_to_period IN ('상반기', '상반기(수시)', '하반기', '하반기(수시)')
+      AND period IN ('상반기', '상반기(수시)', '하반기', '하반기(수시)')
       AND carried_to_period IS NOT NULL
-      AND (carried_to_year, CASE carried_to_period WHEN '상반기' THEN 1 ELSE 2 END)
-        > (year, CASE period WHEN '상반기' THEN 1 WHEN '하반기' THEN 2 END))
+      AND (carried_to_year, left(carried_to_period, 3) = '하반기')
+        > (year, left(period, 3) = '하반기'))
   ),
   ADD CONSTRAINT measurement_target_carryover_destination_fkey
     FOREIGN KEY (code, carried_to_year, carried_to_period)
@@ -89,14 +89,20 @@ DECLARE
   locked_job uuid;
   today date := (statement_timestamp() AT TIME ZONE 'Asia/Seoul')::date;
   source_rank integer;
-  destination_rank integer := p_year * 2 + CASE p_period WHEN '상반기' THEN 0 ELSE 1 END;
+  destination_rank integer;
   current_rank integer := extract(year FROM today)::integer * 2
     + CASE WHEN extract(month FROM today) > 6 THEN 1 ELSE 0 END;
 BEGIN
   IF p_year IS NULL OR p_year NOT BETWEEN 1900 AND 9999 OR p_period IS NULL
-     OR p_period NOT IN ('상반기','하반기') OR destination_rank <= current_rank OR p_apply IS NULL
+     OR p_period NOT IN ('상반기','상반기(수시)','하반기','하반기(수시)') OR p_apply IS NULL
      OR p_targets IS NULL OR jsonb_typeof(p_targets) <> 'array' THEN
-    RAISE EXCEPTION '목적 년도와 주기는 현재보다 이후의 정기 반기여야 합니다.' USING ERRCODE = '22023';
+    RAISE EXCEPTION '이월 대상과 목적 주기를 확인해 주세요.' USING ERRCODE = '22023';
+  END IF;
+  -- Only chronological ordering uses the half-year prefix. All identities,
+  -- locks and destination lookups use the complete stored period.
+  destination_rank := p_year * 2 + (left(p_period, 3) = '하반기')::integer;
+  IF destination_rank <= current_rank THEN
+    RAISE EXCEPTION '목적 주기는 현재 반기보다 이후여야 합니다.' USING ERRCODE = '22023';
   END IF;
 
   FOR entry IN SELECT * FROM jsonb_to_recordset(p_targets)
@@ -140,10 +146,11 @@ BEGIN
         END LOOP;
       END IF;
 
-      source_rank := source.year * 2 + CASE source.period WHEN '상반기' THEN 0 ELSE 1 END;
+      source_rank := source.year * 2 + (left(source.period, 3) = '하반기')::integer;
       reason := CASE
-        WHEN source.period NOT IN ('상반기','하반기') THEN '정기 상·하반기 사업장만 이월할 수 있습니다.'
-        WHEN destination_rank <= source_rank THEN '목적 주기는 원본 주기보다 이후여야 합니다.'
+        WHEN source.period NOT IN ('상반기','상반기(수시)','하반기','하반기(수시)')
+          THEN '상·하반기 정기 또는 수시 사업장만 이월할 수 있습니다.'
+        WHEN destination_rank <= source_rank THEN '목적 주기는 원본 반기보다 이후여야 합니다.'
         WHEN source.is_registered = '이월' THEN '이미 이월된 사업장입니다.'
         WHEN nullif(btrim(source.code),'') IS NULL THEN '사업장 코드가 없습니다.'
         WHEN source.journal_id IS NOT NULL OR EXISTS (
@@ -205,7 +212,9 @@ BEGIN
           source.phone, source.fax, source.invoice_email, source.manager_name, source.manager_mobile, source.manager_phone, source.manager_email,
           source.plan_manager, source.measurer, source.measurer_id, source.management_status, source.notes, source.future_measurement_period,
           source.last_measurement_date, source.plan_based_year, source.plan_based_period, '미실시', '미완료',
-          NULL, '대기', false, source.id
+          CASE WHEN p_period IN ('상반기(수시)','하반기(수시)') THEN '비대상' ELSE NULL END,
+          CASE WHEN p_period IN ('상반기(수시)','하반기(수시)') THEN '성공' ELSE '대기' END,
+          false, source.id
         )
         ON CONFLICT (code, year, period) DO NOTHING;
         IF FOUND THEN

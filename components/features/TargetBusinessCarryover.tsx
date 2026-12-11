@@ -121,7 +121,7 @@ export function TargetBusinessCarryover({ rows, onFinished, onClose, onDestinati
             <CarryoverSemesterDisplay sourceYear={source.year} sourcePeriod={source.period} year={year} period={period} />
           </p>
         </div>
-        {!valid && <p className="text-sm text-red-700">현재와 원본 주기보다 이후인 정기 반기를 선택해 주세요.</p>}
+        {!valid && <p className="text-sm text-red-700">현재 반기와 원본 반기보다 이후인 주기를 선택해 주세요.</p>}
         {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
         <p aria-live="polite" className="text-sm font-medium">
           선택 {rows.length}건

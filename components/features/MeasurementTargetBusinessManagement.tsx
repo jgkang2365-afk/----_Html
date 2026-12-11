@@ -2121,7 +2121,7 @@ export const MeasurementTargetBusinessManagement: React.FC = () => {
                                 </Button>
                                 {carryoverSelection !== null && (
                                     <>
-                                        <span className="text-xs text-slate-600">전체 선택은 현재 표시된 미실시 정기 사업장에 적용됩니다.</span>
+                                        <span className="text-xs text-slate-600">전체 선택은 현재 표시된 미실시 상·하반기 사업장(정기·수시)에 적용됩니다.</span>
                                         <Button variant="secondary" className="h-8 px-2.5 text-xs"
                                             onClick={() => setCarryoverSelection(null)}>선택 취소</Button>
                                     </>

@@ -1,4 +1,4 @@
-export const CARRYOVER_PERIODS = ["상반기", "하반기"] as const;
+export const CARRYOVER_PERIODS = ["상반기", "상반기(수시)", "하반기", "하반기(수시)"] as const;
 export type CarryoverPeriod = (typeof CARRYOVER_PERIODS)[number];
 
 export interface CarryoverSemester {
@@ -20,11 +20,12 @@ export interface CarryoverResult {
 }
 
 export function isCarryoverPeriod(value: unknown): value is CarryoverPeriod {
-  return value === "상반기" || value === "하반기";
+  return CARRYOVER_PERIODS.some(period => period === value);
 }
 
 function semesterRank({ year, period }: CarryoverSemester) {
-  return year * 2 + Number(period === "하반기");
+  // A suffix distinguishes the stored period, but never changes its place in time.
+  return year * 2 + Number(period.startsWith("하반기"));
 }
 
 function currentSemester(now: Date): CarryoverSemester {

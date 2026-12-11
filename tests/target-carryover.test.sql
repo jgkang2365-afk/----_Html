@@ -139,4 +139,129 @@ BEGIN
 END
 $$;
 
+DO $$
+DECLARE
+  today date := (now() AT TIME ZONE 'Asia/Seoul')::date;
+  current_year integer := extract(year FROM today);
+  future_year integer := current_year + 1;
+  current_half text := CASE WHEN extract(month FROM today) <= 6 THEN '상반기' ELSE '하반기' END;
+  sample record;
+  source_id bigint;
+  destination_id bigint;
+  other_source text;
+  other_destination text;
+  input jsonb;
+  exclusion text;
+  check_name text;
+  destination public.measurement_target_business;
+BEGIN
+  BEGIN
+    PERFORM public.carry_measurement_targets('[]', current_year, current_half || '(수시)', false);
+    RAISE EXCEPTION 'The current half must be rejected for both variants';
+  EXCEPTION WHEN invalid_parameter_value THEN NULL;
+  END;
+  BEGIN
+    PERFORM public.carry_measurement_targets('[]', current_year - 1, '하반기(수시)', false);
+    RAISE EXCEPTION 'Past ad hoc destination was accepted';
+  EXCEPTION WHEN invalid_parameter_value THEN NULL;
+  END;
+
+  FOR sample IN
+    SELECT 'T_PHASE_' || row_number() OVER () AS code, src.period AS source_period, dest.period AS dest_period,
+      future_year + CASE WHEN left(src.period, 3) = '하반기' THEN 1 ELSE 0 END AS dest_year
+    FROM unnest(ARRAY['상반기','상반기(수시)','하반기','하반기(수시)']) src(period)
+    CROSS JOIN unnest(ARRAY['상반기','상반기(수시)','하반기','하반기(수시)']) dest(period)
+    WHERE left(src.period, 3) <> left(dest.period, 3)
+  LOOP
+    other_source := CASE WHEN sample.source_period LIKE '%(수시)' THEN left(sample.source_period, 3)
+      ELSE sample.source_period || '(수시)' END;
+    other_destination := CASE WHEN sample.dest_period LIKE '%(수시)' THEN left(sample.dest_period, 3)
+      ELSE sample.dest_period || '(수시)' END;
+    INSERT INTO public.business_info(code,business_name) VALUES (sample.code,'정기 수시 이월 합성');
+    INSERT INTO public.measurement_target_business(code,year,period,business_name,is_registered,national_support_status,sync_status)
+      VALUES (sample.code,future_year,sample.source_period,'이월 원본','미실시',
+        CASE WHEN sample.source_period LIKE '%(수시)' THEN '비대상' END,
+        CASE WHEN sample.source_period LIKE '%(수시)' THEN '성공' ELSE '대기' END)
+      RETURNING id INTO source_id;
+    INSERT INTO public.measurement_target_business(code,year,period,business_name,is_registered,notes)
+      VALUES (sample.code,future_year,other_source,'다른 원본 주기','미실시',NULL),
+             (sample.code,sample.dest_year,other_destination,'다른 목적 주기','미실시','기존 목적 보존');
+    INSERT INTO public.measurement_journal(code,measurement_year,measurement_period,designated_office,business_name)
+      VALUES (sample.code,future_year,other_source,'합성','다른 원본 주기 일지'),
+             (sample.code,sample.dest_year,other_destination,'합성','다른 목적 주기 일지');
+    input := jsonb_build_array(jsonb_build_object('id',source_id,'code',sample.code,
+      'year',future_year,'period',sample.source_period));
+
+    ASSERT (SELECT result FROM public.carry_measurement_targets(input,future_year,other_source,false)) = 'excluded';
+    BEGIN
+      UPDATE public.measurement_target_business SET is_registered = '이월',
+        carried_to_year = future_year, carried_to_period = other_source WHERE id = source_id;
+      RAISE EXCEPTION 'Same half with a different suffix passed the DB constraint';
+    EXCEPTION WHEN check_violation THEN
+      GET STACKED DIAGNOSTICS check_name = CONSTRAINT_NAME;
+      ASSERT check_name = 'measurement_target_carryover_state_check';
+    END;
+
+    SELECT reason INTO exclusion FROM public.carry_measurement_targets(input,sample.dest_year,other_destination,false);
+    ASSERT exclusion LIKE '목적 주기에 동일 사업장%', 'Exact destination conflict is excluded';
+    ASSERT (SELECT result FROM public.carry_measurement_targets(input,sample.dest_year,sample.dest_period,false)) = 'eligible',
+      'A journal and a target in the other variant cannot block this migration';
+    ASSERT (SELECT result FROM public.carry_measurement_targets(input,sample.dest_year,sample.dest_period,true)) = 'carried';
+    ASSERT (SELECT result FROM public.carry_measurement_targets(input,sample.dest_year,sample.dest_period,true)) = 'carried';
+    ASSERT (SELECT result FROM public.carry_measurement_targets(input,sample.dest_year,other_destination,true)) = 'excluded',
+      'A replay with a different suffix cannot redirect an archived source';
+    ASSERT (SELECT carried_to_period FROM public.measurement_target_business WHERE id = source_id) = sample.dest_period;
+    ASSERT (SELECT notes FROM public.measurement_target_business
+      WHERE code = sample.code AND year = sample.dest_year AND period = other_destination) = '기존 목적 보존';
+    SELECT * INTO STRICT destination FROM public.measurement_target_business WHERE carried_from_target_id = source_id;
+    destination_id := destination.id;
+    ASSERT destination.period = sample.dest_period AND destination.is_registered = '미실시';
+    IF sample.dest_period LIKE '%(수시)' THEN
+      ASSERT destination.national_support_status = '비대상' AND destination.sync_status = '성공';
+      ASSERT NOT public.national_support_has_application_history(destination), 'Ad hoc registration records no external application';
+      ASSERT NOT public.national_support_d2_target_is_eligible(destination);
+      UPDATE public.measurement_target_business SET measurement_date = (today + 10)::text WHERE id = destination_id;
+      ASSERT NOT EXISTS (SELECT 1 FROM public.automation_jobs WHERE request_payload->>'target_id' = destination_id::text),
+        'An ad hoc destination never reserves an automatic job, even with a scheduled date';
+    ELSE
+      ASSERT destination.national_support_status IS NULL AND public.national_support_d2_target_is_eligible(destination);
+    END IF;
+
+    BEGIN
+      INSERT INTO public.measurement_journal(code,measurement_year,measurement_period,designated_office,business_name)
+        VALUES (sample.code,future_year,sample.source_period,'합성','이월 원본 일지 차단');
+      RAISE EXCEPTION 'Exact carried source accepted a journal';
+    EXCEPTION WHEN check_violation THEN NULL;
+    END;
+  END LOOP;
+
+  INSERT INTO public.business_info(code,business_name)
+    VALUES ('T_ADHOC_JNL','수시 일지'), ('T_ADHOC_DATE','수시 일정'),
+           ('T_ADHOC_PRELIM','수시 예비조사'), ('T_ADHOC_JOB','수시 진행 작업');
+  INSERT INTO public.measurement_target_business(code,year,period,business_name,is_registered)
+    SELECT code,future_year,'상반기(수시)',business_name,'미실시'
+    FROM public.business_info WHERE code IN ('T_ADHOC_JNL','T_ADHOC_DATE','T_ADHOC_PRELIM','T_ADHOC_JOB');
+  INSERT INTO public.measurement_journal(code,measurement_year,measurement_period,designated_office,business_name)
+    VALUES ('T_ADHOC_JNL',future_year,'상반기(수시)','합성','수시 원본 일지');
+  UPDATE public.measurement_target_business SET measurement_date = (today + 10)::text WHERE code = 'T_ADHOC_DATE';
+  INSERT INTO public.preliminary_survey(code,year,period,business_name,measurement_date,sequence_number)
+    VALUES ('T_ADHOC_PRELIM',future_year,'상반기(수시)','수시 원본 예비조사',today + 10,990922);
+  INSERT INTO public.automation_jobs(job_type,idempotency_key,target_key,request_payload)
+    SELECT 'NATIONAL_SUPPORT','T_ADHOC_JOB:legacy','national-support:' || id,
+      jsonb_build_object('intent','direct','target_id',id,'code',code,'year',year,'period',period)
+    FROM public.measurement_target_business WHERE code = 'T_ADHOC_JOB';
+  FOR sample IN SELECT t.id,t.code,t.year,t.period FROM public.measurement_target_business t
+    WHERE t.code IN ('T_ADHOC_JNL','T_ADHOC_DATE','T_ADHOC_PRELIM','T_ADHOC_JOB')
+  LOOP
+    SELECT reason INTO exclusion FROM public.carry_measurement_targets(
+      jsonb_build_array(to_jsonb(sample)),future_year,'하반기',true);
+    ASSERT exclusion LIKE CASE sample.code
+      WHEN 'T_ADHOC_JNL' THEN '원본 주기에 등록된 측정일지%'
+      WHEN 'T_ADHOC_DATE' THEN '원본 주기에 저장된 측정 일정%'
+      WHEN 'T_ADHOC_PRELIM' THEN '원본 주기에 진행 중인 예비조사%'
+      WHEN 'T_ADHOC_JOB' THEN '진행 중인 자동화%' END, exclusion;
+  END LOOP;
+END
+$$;
+
 ROLLBACK;
