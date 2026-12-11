@@ -87,7 +87,7 @@ BEGIN
   ASSERT (SELECT count(*) FROM jsonb_array_elements(output) v WHERE v->>'result' = 'carried') = 1;
   ASSERT (SELECT count(*) FROM jsonb_array_elements(output) v WHERE v->>'result' = 'excluded') = 6;
   ASSERT EXISTS (SELECT 1 FROM jsonb_array_elements(output) v WHERE v->>'reason' LIKE '진행 중인 자동화%');
-  ASSERT EXISTS (SELECT 1 FROM jsonb_array_elements(output) v WHERE v->>'reason' LIKE '건강디딤돌 신청%');
+  ASSERT (SELECT count(*) FROM jsonb_array_elements(output) v WHERE v->>'reason' LIKE '진행 중인 자동화%') = 2;
   ASSERT (SELECT count(*) FROM jsonb_array_elements(output) v WHERE v->>'result' = 'failed') = 1;
   ASSERT (SELECT count(*) FROM public.measurement_target_business WHERE code = 'T_CARRY_FAIL' AND is_registered = '미실시') = 1,
     'Failure leaves the source and destination consistent';
@@ -291,6 +291,62 @@ BEGIN
   ASSERT target.measurement_date = make_date(y,5,1)::text AND target.measurement_end_date = make_date(y,5,2)
     AND target.is_registered = '실시' AND target.national_support_status = '비대상',
     'Regeneration preserves existing period-specific scheduling and support status';
+END
+$$;
+
+-- Completed decisions are retained on the source and never copied to the destination.
+DO $$
+DECLARE
+  y integer := extract(year FROM now())::integer + 1;
+  fixture record;
+  source_id bigint;
+  payload jsonb;
+  original_app jsonb;
+  actual_app jsonb;
+  target public.measurement_target_business;
+BEGIN
+  FOR fixture IN SELECT * FROM (VALUES
+    ('T_SUP_OK','대상','상반기','하반기','COMPLETED','SUPPORT'),
+    ('T_SUP_NO','비대상','상반기','하반기(수시)','COMPLETED','NON_SUPPORT'),
+    ('T_SUP_NO_REG','비대상','상반기','하반기','COMPLETED','NON_SUPPORT'),
+    ('T_SUP_LEGACY_ACTIVE','대상','상반기','하반기','PENDING',NULL),
+    ('T_SUP_UNRESOLVED','대상','상반기','하반기','CONFIRM_REQUIRED','APPLIED_WAITING_RESULT')
+  ) AS f(code, support_status, src_period, dst_period, job_status, result_code)
+  LOOP
+    INSERT INTO public.business_info(code,business_name) VALUES (fixture.code,'합성 건강디딤돌');
+    INSERT INTO public.measurement_target_business(code,year,period,business_name,is_registered,national_support_status,sync_status)
+      VALUES(fixture.code,y,fixture.src_period,'합성 건강디딤돌','미실시',fixture.support_status,'성공')
+      RETURNING id INTO source_id;
+    INSERT INTO public.national_support_application(code,year,period,national_support_status,status_source,result,application_status)
+      VALUES(fixture.code,y,fixture.src_period,fixture.support_status,'confirmed_result',fixture.support_status,'○');
+    SELECT to_jsonb(a) INTO original_app FROM public.national_support_application a
+      WHERE a.code=fixture.code AND a.year=y AND a.period=fixture.src_period;
+    INSERT INTO public.automation_jobs(job_type,idempotency_key,request_payload,status,result_code)
+      VALUES('NATIONAL_SUPPORT',fixture.code||':history',
+        jsonb_build_object('code',fixture.code,'year',y,'period',fixture.src_period),fixture.job_status,fixture.result_code);
+    payload := jsonb_build_array(jsonb_build_object('id',source_id,'code',fixture.code,'year',y,'period',fixture.src_period));
+    IF fixture.job_status IN ('PENDING','CONFIRM_REQUIRED') THEN
+      ASSERT (SELECT result FROM public.carry_measurement_targets(payload,y,fixture.dst_period,false))='excluded';
+      ASSERT (SELECT result FROM public.carry_measurement_targets(payload,y,fixture.dst_period,true))='excluded';
+      ASSERT (SELECT is_registered FROM public.measurement_target_business WHERE id=source_id)='미실시';
+    ELSE
+      ASSERT (SELECT result FROM public.carry_measurement_targets(payload,y,fixture.dst_period,false))='eligible';
+      ASSERT (SELECT result FROM public.carry_measurement_targets(payload,y,fixture.dst_period,true))='carried';
+      SELECT * INTO STRICT target FROM public.measurement_target_business WHERE carried_from_target_id=source_id;
+      ASSERT target.is_registered='미실시';
+      ASSERT target.national_support_status IS NOT DISTINCT FROM
+        CASE WHEN fixture.dst_period LIKE '%(수시)' THEN '비대상' ELSE NULL END;
+      ASSERT NOT EXISTS(SELECT 1 FROM public.national_support_application a
+        WHERE a.code=fixture.code AND a.year=y AND a.period=fixture.dst_period);
+      ASSERT (SELECT national_support_status FROM public.measurement_target_business WHERE id=source_id)=fixture.support_status;
+      ASSERT (SELECT status FROM public.automation_jobs WHERE idempotency_key=fixture.code||':history')='COMPLETED';
+      ASSERT NOT public.national_support_d2_target_is_eligible(
+        (SELECT t FROM public.measurement_target_business t WHERE id=source_id));
+    END IF;
+    SELECT to_jsonb(a) INTO actual_app FROM public.national_support_application a
+      WHERE a.code=fixture.code AND a.year=y AND a.period=fixture.src_period;
+    ASSERT actual_app IS NOT DISTINCT FROM original_app, 'Original support application must not change';
+  END LOOP;
 END
 $$;
 
