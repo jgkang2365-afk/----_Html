@@ -20,6 +20,7 @@ export function buildPlanningSnapshot(input: {
   targets: any[];
   users: any[];
   fixedAssignments: any[];
+  invalidatedAssignees?: Array<{plan_id: string; assignee_user_ids: number[]}>;
   plans: any[];
   assignments: any[];
   historicalAssignments?: any[];
@@ -51,6 +52,7 @@ export function buildPlanningSnapshot(input: {
     const id = String(assignment.plan_id);
     historicalByPlan.set(id, [...(historicalByPlan.get(id) ?? []), assignment]);
   }
+  const invalidatedByPlan = new Map((input.invalidatedAssignees ?? []).map((row) => [String(row.plan_id), integers(row.assignee_user_ids)]));
   const fixedByTarget = new Map<number, any[]>();
   for (const fixed of input.fixedAssignments) {
     const id = Number(fixed.measurement_target_business_id);
@@ -129,6 +131,7 @@ export function buildPlanningSnapshot(input: {
           publicSampleCode: assignment.public_sample_code == null ? null : String(assignment.public_sample_code),
           updatedAt: String(assignment.updated_at),
         })).sort((left, right) => left.measurementDate.localeCompare(right.measurementDate)),
+        ...(invalidatedByPlan.has(String(plan.id)) ? { invalidatedAssigneeUserIds: invalidatedByPlan.get(String(plan.id)) } : {}),
         staleAssignments: (historicalByPlan.get(String(plan.id)) ?? []).map((assignment) => ({
           id: String(assignment.id),
           measurementDate: String(assignment.measurement_date),

@@ -102,6 +102,36 @@ test("일정 이동은 유효한 기존 예비조사 값을 재검증해 유지�
     "2026-11-23");
 });
 
+test("무효화 이력은 활성 배정이 아니며 같은 예비조사 계획의 재사용에만 참고한다", () => {
+  const moved = target({
+    id: 485, code: "H0485",
+    days: [{ date: "2026-12-10", collaboratorUserIds: [4], reportWriterUserId: 4 }],
+    fixedAssignments: [{ targetId: 485, measurementDate: "2026-12-10", assigneeUserId: 4,
+      confirmedAt: "new", updatedAt: "new" }],
+    existingPlan: {
+      id: "plan-485", preliminaryDate: "2026-11-23", surveyMethod: "phone",
+      participantUserIds: [4], responsibleUserId: 4, reviewerUserId: null,
+      protected: false, updatedAt: "2026-12-01T00:00:00Z", assignments: [],
+      invalidatedAssigneeUserIds: [4],
+    },
+  });
+  const snapshot = fixture({ targets: [moved] });
+  const result = resultFor(snapshot, 485);
+  assert.equal(result.decision, "AUTO_ASSIGNED");
+  assert.equal(result.mutation, "REPLACE");
+  assert.equal(result.candidate?.preliminaryDate, "2026-11-23");
+  assert.deepEqual(result.candidate?.reasons, ["REUSE_EXISTING_PRELIMINARY"]);
+  assert.deepEqual(result.fixedAssignments.map(a => a.measurementDate), ["2026-12-10"]);
+  assert.deepEqual(result.publicSampleAssignments.map(a => a.measurementDate), ["2026-12-10"]);
+  const different = target({ ...moved, existingPlan: {
+    ...moved.existingPlan!, invalidatedAssigneeUserIds: [2],
+  } });
+  assert.notEqual(sourceFingerprint(snapshot), sourceFingerprint(fixture({ targets: [different] })));
+  assert.notEqual(resultFor(fixture({ targets: [different] }), 485).candidate?.preliminaryDate, "2026-11-23");
+  const unconfirmed = target({ ...moved, fixedAssignments: [] });
+  assert.equal(resultFor(fixture({ targets: [unconfirmed] }), 485).reason, "FIXED_ASSIGNEE_NOT_CONFIRMED");
+});
+
 test("다일 새 날짜만 추가되면 유효한 유선 예비조사일을 유지한다", () => {
   const added = target({
     id: 486, code: "H0486",

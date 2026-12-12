@@ -249,12 +249,13 @@ function existingCandidate(snapshot: PlanningSnapshot, target: PlannerTarget, al
   if (!plan?.preliminaryDate) return null;
   const assignmentsCurrent = existingAssignmentsCompatible(target, plan);
   const historical = plan.staleAssignments ?? [];
-  const oldAssignees = new Set([...plan.assignments, ...historical].map((item) => item.assigneeUserId));
+  const invalidatedAssignees = plan.invalidatedAssigneeUserIds ?? [];
+  const oldAssignees = new Set([...plan.assignments, ...historical].map((item) => item.assigneeUserId).concat(invalidatedAssignees));
   const fixedByDate = new Map(target.fixedAssignments.map((item) => [item.measurementDate, item.assigneeUserId]));
   const newAssignees = new Set(target.fixedAssignments.map((item) => item.assigneeUserId));
   const existingDatesStillMatch = plan.assignments.every((item) =>
     fixedByDate.get(item.measurementDate) === item.assigneeUserId);
-  const rescheduledWithSameAssignees = (historical.length > 0 || plan.assignments.length < target.days.length)
+  const rescheduledWithSameAssignees = (historical.length > 0 || invalidatedAssignees.length > 0 || plan.assignments.length < target.days.length)
     && oldAssignees.size > 0
     && existingDatesStillMatch
     && target.fixedAssignments.length === target.days.length
@@ -277,7 +278,7 @@ function existingCandidate(snapshot: PlanningSnapshot, target: PlannerTarget, al
     writerUserId: writer.id,
     objective: candidateObjective(snapshot, target, participants, userById.get(plan.responsibleUserId) ?? writer,
       plan.reviewerUserId == null ? null : userById.get(plan.reviewerUserId) ?? null, plan.preliminaryDate, 0),
-    reasons: [assignmentsCurrent && historical.length === 0 ? "KEEP_EXISTING" : "REUSE_EXISTING_PRELIMINARY"],
+    reasons: [assignmentsCurrent && historical.length === 0 && invalidatedAssignees.length === 0 ? "KEEP_EXISTING" : "REUSE_EXISTING_PRELIMINARY"],
   };
   return validateCandidateHardRules(snapshot, target, candidate, allowMissingRouteEvidence).length === 0 ? candidate : null;
 }

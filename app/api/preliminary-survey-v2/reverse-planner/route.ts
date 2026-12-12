@@ -159,11 +159,12 @@ async function loadSnapshot(supabase: any, measurementDate: string, mode: "displ
   if (assignmentError) throw assignmentError;
   const assignments = [...new Map([...(planAssignments ?? []), ...(publicGroupResult.data ?? [])]
     .map((assignment: any) => [`${assignment.plan_id}|${assignment.measurement_date}`, assignment])).values()];
-  const [reconciliationResult, historyResult] = planIds.length ? await Promise.all([
+  const [reconciliationResult, historyResult, invalidatedResult] = planIds.length ? await Promise.all([
     supabase.from("preliminary_survey_v2_legacy_reconciliation").select("applied_plan_id").in("applied_plan_id", planIds),
     supabase.from("preliminary_survey_v2_history_recovery_audit").select("created_plan_id").in("created_plan_id", planIds),
-  ]) : [{ data: [], error: null }, { data: [], error: null }];
-  if (reconciliationResult.error || historyResult.error) throw reconciliationResult.error || historyResult.error;
+    supabase.rpc("preliminary_survey_v2_invalidated_assignees", { p_plan_ids: planIds }),
+  ]) : [{ data: [], error: null }, { data: [], error: null }, { data: [], error: null }];
+  if (reconciliationResult.error || historyResult.error || invalidatedResult.error) throw reconciliationResult.error || historyResult.error || invalidatedResult.error;
   const protectedPlanIds = new Set([
     ...(reconciliationResult.data ?? []).map((row: any) => String(row.applied_plan_id)),
     ...(historyResult.data ?? []).map((row: any) => String(row.created_plan_id)),
@@ -224,6 +225,7 @@ async function loadSnapshot(supabase: any, measurementDate: string, mode: "displ
   });
   const snapshot = buildPlanningSnapshot({
       historicalAssignments: assignments.filter((assignment: any) => !currentAssignments.includes(assignment)),
+      invalidatedAssignees: invalidatedResult.data ?? [],
       targets: snapshotTargets.map((target: any) => ({ ...target,
         latitude: coordinateByCode.get(String(target.code))?.latitude ?? target.latitude ?? null,
         longitude: coordinateByCode.get(String(target.code))?.longitude ?? target.longitude ?? null,
