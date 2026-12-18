@@ -33,6 +33,8 @@ const TABLES = [
   "user_schedule_blocks",
   "labor_offices",
   "labor_office_aliases",
+  "labor_office_excel_batches",
+  "labor_office_excel_entries",
   "national_support_application",
   "other_revenue",
   "quota_memos",
