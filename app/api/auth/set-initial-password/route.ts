@@ -8,6 +8,7 @@ import { createClient } from "@/lib/supabase/server";
 import { hashPassword, verifyPassword } from "@/lib/utils/password";
 import { setSessionCookie } from "@/lib/auth/session";
 import { setAdminEditProof } from "@/lib/auth/admin-edit-proof";
+import { setLaborOfficeExcelProof } from "@/lib/auth/labor-office-excel-proof";
 
 export async function POST(request: NextRequest) {
   try {
@@ -85,6 +86,7 @@ export async function POST(request: NextRequest) {
       role: user.role as "관리자" | "사용자",
     });
     setAdminEditProof(response, user.id, user.role);
+    setLaborOfficeExcelProof(response, user.id);
 
     return response;
   } catch (error) {

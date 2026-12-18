@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { checkPermission } from "@/lib/auth/check-permission";
 import { createClient } from "@/lib/supabase/server";
 import { lookupLaborOffices } from "@/lib/labor-offices/lookup";
+import { loadLaborOfficeDirectory } from "@/lib/labor-offices/address-resolver";
 
 export const dynamic = "force-dynamic";
 
@@ -11,19 +12,7 @@ export async function GET(request: NextRequest) {
     const query = new URL(request.url).searchParams.get("query")?.trim() ?? "";
     if (!query) return NextResponse.json({ status: "unmatched", results: [] });
     const supabase = await createClient();
-    const [officeResult, aliasResult] = await Promise.all([
-      supabase.from("labor_offices")
-        .select("office_code, current_official_name, current_short_name, jurisdiction_reference, phone, fax, is_active")
-        .eq("is_active", true),
-      supabase.from("labor_office_aliases")
-        .select("office_code, business_office_name, document_office_name, mapping_note, is_active")
-        .eq("is_active", true),
-    ]);
-    if (officeResult.error || aliasResult.error) throw officeResult.error || aliasResult.error;
-    const lookup = lookupLaborOffices(query, {
-      offices: (officeResult.data ?? []) as any,
-      aliases: (aliasResult.data ?? []) as any,
-    });
+    const lookup = lookupLaborOffices(query, await loadLaborOfficeDirectory(supabase));
     return NextResponse.json({
       status: lookup.status,
       results: lookup.candidates.map((office) => ({

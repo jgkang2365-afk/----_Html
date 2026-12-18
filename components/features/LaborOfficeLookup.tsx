@@ -5,6 +5,7 @@ import { Alert } from "@/components/ui/Alert";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { LoadingSpinner } from "@/components/ui/LoadingSpinner";
+import { LaborOfficeExcel } from "@/components/features/LaborOfficeExcel";
 
 interface ResultRow {
   officeCode: string;
@@ -22,8 +23,7 @@ export function LaborOfficeLookup() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const search = async () => {
-    const query = draft.trim();
+  const search = async (query = draft.trim()) => {
     setActiveQuery(query);
     if (!query) { setRows([]); setStatus(null); return; }
     setLoading(true); setError(null);
@@ -39,6 +39,7 @@ export function LaborOfficeLookup() {
   const reset = () => { setDraft(""); setActiveQuery(""); setRows([]); setStatus(null); setError(null); };
 
   return <div className="space-y-3">
+    <LaborOfficeExcel onApplied={() => { if (activeQuery) void search(activeQuery); }} />
     <Card className="p-3"><div className="flex items-end gap-2">
       <label className="min-w-[320px] flex-1 text-xs font-medium text-text-700">행정구역 또는 도로명 주소<input aria-label="행정구역 또는 도로명 주소" value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); void search(); } }} className="mt-1 h-9 w-full rounded-md border border-surface-300 bg-white px-3 text-sm focus:border-primary-500 focus:outline-none focus:ring-1 focus:ring-primary-500" placeholder="예: 아산, 아산시, 충남 아산시, 전체 주소" /></label>
       <Button className="h-9 px-3 text-xs" onClick={() => void search()} disabled={loading}>검색</Button><Button variant="secondary" className="h-9 px-3 text-xs" onClick={reset} disabled={loading}>초기화</Button>

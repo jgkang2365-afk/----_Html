@@ -8,6 +8,8 @@ export interface LaborOfficeMasterRow {
   current_official_name: string | null;
   current_short_name: string | null;
   jurisdiction_reference: string | null;
+  phone?: string | null;
+  fax?: string | null;
   is_active?: boolean | null;
 }
 
@@ -34,7 +36,8 @@ export interface LaborOfficeAddressResolution {
   designatedOffice: string | null;
 }
 
-const CURRENT_MASTER_ALIAS_NOTE = "현재 관서 마스터에 직접 연결";
+export const CURRENT_MASTER_ALIAS_NOTE = "현재 관서 마스터에 직접 연결";
+const HISTORICAL_OFFICE_ALIAS_NOTE = "관서 명칭 변경 이력";
 const ADMIN_SUFFIX_PATTERN = /[가-힣0-9]+(?:시|군|구|읍|면|동|리)/g;
 const DETAIL_SUFFIX_PATTERN = /(?:읍|면|동|리)$/;
 const SIGUNGU_SUFFIX_PATTERN = /(?:시|군|구)$/;
@@ -288,7 +291,7 @@ function selectPersistenceAlias(
 ): string | null {
   const officeCode = String(office.office_code ?? "").trim();
   const candidates = aliases.filter(
-    (alias) => String(alias.office_code ?? "").trim() === officeCode
+    (alias) => String(alias.office_code ?? "").trim() === officeCode && alias.mapping_note !== HISTORICAL_OFFICE_ALIAS_NOTE
   );
   if (candidates.length === 0) return null;
 
@@ -453,26 +456,12 @@ export function resolveLaborOfficeByStoredJurisdiction(
 }
 
 export async function loadLaborOfficeDirectory(supabase: any): Promise<LaborOfficeDirectory> {
-  const [officeResult, aliasResult] = await Promise.all([
-    supabase
-      .from("labor_offices")
-      .select(
-        "office_code, current_official_name, current_short_name, jurisdiction_reference, is_active"
-      )
-      .eq("is_active", true),
-    supabase
-      .from("labor_office_aliases")
-      .select(
-        "office_code, business_office_name, document_office_name, mapping_note, is_active"
-      )
-      .eq("is_active", true),
-  ]);
-  if (officeResult.error) throw officeResult.error;
-  if (aliasResult.error) throw aliasResult.error;
-
+  const { data, error } = await supabase.rpc("labor_office_excel_state");
+  if (error) throw error;
+  const directory = data as LaborOfficeDirectory;
   return {
-    offices: (officeResult.data || []) as LaborOfficeMasterRow[],
-    aliases: (aliasResult.data || []) as LaborOfficeAliasRow[],
+    offices: directory.offices.filter((office) => office.is_active !== false),
+    aliases: directory.aliases,
   };
 }
 

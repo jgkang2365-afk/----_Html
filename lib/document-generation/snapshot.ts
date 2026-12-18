@@ -6,6 +6,7 @@ import {
   normalizeText,
 } from "./constants";
 import { toShortName } from "@/lib/constants/designated-offices";
+import { loadLaborOfficeDirectory } from "@/lib/labor-offices/address-resolver";
 
 interface LaborOfficeAlias {
   business_office_name: string | null;
@@ -17,8 +18,8 @@ interface LaborOffice {
   office_code: string | null;
   current_official_name: string | null;
   current_short_name: string | null;
-  phone: string | null;
-  fax: string | null;
+  phone?: string | null;
+  fax?: string | null;
 }
 
 export interface LaborOfficeSnapshot {
@@ -152,24 +153,8 @@ async function loadLaborOfficeSnapshot(supabase: any, officeJurisdiction: unknow
     return { labor_office_name: "", labor_office_phone: "", labor_office_fax: "" };
   }
 
-  const [aliasResult, officeResult] = await Promise.all([
-    supabase
-      .from("labor_office_aliases")
-      .select("business_office_name, office_code, document_office_name")
-      .eq("is_active", true),
-    supabase
-      .from("labor_offices")
-      .select("office_code, current_official_name, current_short_name, phone, fax")
-      .eq("is_active", true),
-  ]);
-  if (aliasResult.error) throw aliasResult.error;
-  if (officeResult.error) throw officeResult.error;
-
-  return resolveLaborOfficeSnapshot(
-    officeJurisdiction,
-    (aliasResult.data || []) as LaborOfficeAlias[],
-    (officeResult.data || []) as LaborOffice[]
-  );
+  const { aliases, offices } = await loadLaborOfficeDirectory(supabase);
+  return resolveLaborOfficeSnapshot(officeJurisdiction, aliases, offices);
 }
 
 export async function buildDocumentSnapshot(supabase: any, businessId: number) {
