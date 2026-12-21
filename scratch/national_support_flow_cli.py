@@ -227,6 +227,9 @@ def cleanup_profile():
 
 EMPTY_LOOKUP_TEXT = re.compile(r"조회된\s*내역이\s*없습니다\.?")
 LOOKUP_PERIODS = ("상반기", "하반기", "1분기", "2분기", "3분기", "4분기")
+PORTAL_SEARCH_ENDPOINT = "/api/portal24/bizV/p/VCPRA05001/selectApplicationResultList05"
+PORTAL_YEAR_BUTTON = '#contents > article > .listSearch button[title="사업연도 선택"]'
+PORTAL_RESULT_COLUMNS = ("gubun", "shmBizYr", "mesureHtCmmnCdCnstrcNm", "sportSttusNm")
 
 
 LOOKUP_ROWS_JS = r"""
@@ -251,21 +254,29 @@ LOOKUP_ROWS_JS = r"""
 """
 
 
-def observe_lookup_requests(driver, button, fields, values):
-    """Observe the exact submitted form request without reissuing it."""
+def observe_lookup_requests(driver, button, fields, values, portal_search=None):
+    """Observe the exact search request without reissuing it."""
     return driver.execute_script(LOOKUP_ROWS_JS + r"""
-        const [button, fields, values] = arguments;
+        const [button, fields, values, portalSearch] = arguments;
         const names = fields.map(field => field.name);
         const form = button.form;
-        if (!form || fields.some(field => field.form !== form) ||
-            names.some(name => !name) || new Set(names).size !== names.length) return null;
-        const endpoint = new URL(button.getAttribute("formaction") || form.action, location.href);
+        if (!portalSearch && (!form || fields.some(field => field.form !== form) ||
+            names.some(name => !name) || new Set(names).size !== names.length)) return null;
+        const endpoint = new URL(portalSearch?.endpoint ||
+                                 button.getAttribute("formaction") || form.action, location.href);
         if (endpoint.origin !== location.origin) return null;
 
         const sameEndpoint = url => url.origin === endpoint.origin && url.pathname === endpoint.pathname;
         const expected = names.map((name, index) => [name, values[index]]);
         const accepts = (url, method, body) => {
           if (!armed || !sameEndpoint(url) || !["GET", "POST"].includes(method)) return false;
+          if (portalSearch) {
+            if (method !== "POST" || url.search || typeof body !== "string") return false;
+            let posted;
+            try { posted = JSON.parse(body); } catch { return false; }
+            return posted && String(posted.page) === "1" &&
+              Object.entries(portalSearch.fields).every(([name, value]) => posted[name] === value);
+          }
           if (method === "POST" && body !== null && !(typeof body === "string" ||
               body instanceof URLSearchParams || body instanceof FormData)) return false;
           const posted = typeof body === "string" ? new URLSearchParams(body) : body;
@@ -277,17 +288,31 @@ def observe_lookup_requests(driver, button, fields, values):
         let armed = false;
         const activate = event => { armed = event.isTrusted; };
         button.addEventListener("click", activate, {capture: true, once: true});
-        const state = {matched: 0, rows: [], failure: null};
+        const state = {matched: 0, rows: [], result: null, failure: null};
 
-        const responseIsHtml = type => /^text\/html(?:\s*;|$)/i.test(type || "");
+        const responseType = portalSearch ? /^application\/(?:[\w.+-]+\+)?json(?:\s*;|$)/i :
+                                            /^text\/html(?:\s*;|$)/i;
         const receive = (url, status, retry, type, readBody) => {
           if ([403, 429].includes(status) || (status === 503 && retry)) {
             state.failure = {status, retry};
           } else if ([502, 503, 504].includes(status)) {
             state.failure = {status, retry: null};
-          } else if (sameEndpoint(new URL(url, location.href)) && status === 200 && responseIsHtml(type)) {
-            Promise.resolve().then(readBody)
-              .then(html => { state.rows = responseRows(html); }).catch(() => {});
+          } else if (sameEndpoint(new URL(url, location.href)) && status === 200 && responseType.test(type || "")) {
+            Promise.resolve().then(readBody).then(body => {
+              if (portalSearch) {
+                const parsed = typeof body === "string" ? JSON.parse(body) : body;
+                const payload = parsed?.payload;
+                if (parsed?.result === "success" && Number.isSafeInteger(payload?.totalCount) &&
+                    payload.totalCount >= 0 && Array.isArray(payload.resultList)) {
+                  state.result = {
+                    total: payload.totalCount,
+                    rows: payload.resultList.map(row => portalSearch.columns.map(column => row?.[column]))
+                  };
+                }
+              } else {
+                state.rows = responseRows(body);
+              }
+            }).catch(() => {});
           }
         };
 
@@ -325,7 +350,8 @@ def observe_lookup_requests(driver, button, fields, values):
             state.matched++;
             this.addEventListener("load", () => {
               receive(this.responseURL, this.status, this.getResponseHeader("Retry-After"),
-                      this.getResponseHeader("Content-Type"), () => this.responseText);
+                      this.getResponseHeader("Content-Type"),
+                      () => this.responseType === "json" ? this.response : this.responseText);
             }, {once: true});
           }
           return xhrSend.apply(this, arguments);
@@ -342,13 +368,25 @@ def observe_lookup_requests(driver, button, fields, values):
         };
         window.__nationalSupportLookup = state;
         return {endpoint: endpoint.href, expected, after: Date.now() / 1000};
-    """, button, fields, values)
+    """, button, fields, values, portal_search)
 
 
 def lookup_snapshot(driver):
     return driver.execute_script(LOOKUP_ROWS_JS + r"""
         const root = document.querySelector("#contents") || document.body;
         const observer = window.__nationalSupportLookup;
+        const [columns] = arguments;
+        const article = root?.querySelector("article");
+        const displayed = node => node?.getClientRects().length && getComputedStyle(node).visibility === "visible";
+        const cellRows = new Map();
+        for (const cell of article?.querySelectorAll("#applicateGrid td[data-row-key][data-column-name]") || []) {
+          const {rowKey, columnName} = cell.dataset;
+          if (!displayed(cell) || !columns.includes(columnName)) continue;
+          if (!cellRows.has(rowKey)) cellRows.set(rowKey, {});
+          cellRows.get(rowKey)[columnName] = cell.innerText.trim();
+        }
+        const count = article?.querySelector(":scope > dl.result em");
+        const empty = article?.querySelector(":scope > .empty > strong");
         return {
           origin: location.origin,
           url: location.href,
@@ -358,9 +396,15 @@ def lookup_snapshot(driver):
           rows: root ? lookupRows(root, true) : [],
           matched: observer?.matched || 0,
           response: observer?.rows || [],
+          portalResult: observer?.result || null,
+          portalScreen: {
+            count: displayed(count) ? count.innerText.trim() : null,
+            empty: !!displayed(empty) && empty.innerText.trim() === "검색 결과가 없습니다.",
+            rows: [...cellRows.values()].map(row => columns.map(column => row[column] ?? null))
+          },
           failure: observer?.failure || null
         };
-    """)
+    """, PORTAL_RESULT_COLUMNS)
 
 
 class LookupDocumentResponse:
@@ -445,6 +489,53 @@ def classify_lookup_presentation(rows, explicit_empty, year, period):
     return classify_lookup_candidates(candidates)
 
 
+def select_portal_search_year(driver, year):
+    if not re.fullmatch(r"20\d{2}", year):
+        raise PortalFailure("site_unavailable", "공단에서 조회할 사업연도를 확인할 수 없습니다.")
+
+    year_button = wait_for_portal(driver, 12, EC.element_to_be_clickable((By.CSS_SELECTOR, PORTAL_YEAR_BUTTON)))
+    label = f"{year}년"
+    selected_year = rf"^{label}(?:\s*\(열기\)|\s*\(닫기\))?$"
+    if re.fullmatch(selected_year, year_button.text.strip()):
+        return
+
+    year_button.click()
+    options = (By.XPATH, f'//*[@id="contents"]/article/div[1]/div/figure[2]//button[normalize-space(.)="{label}"]')
+    try:
+        option = wait_for_portal(driver, 8, EC.element_to_be_clickable(options))
+        option.click()
+        wait_for_portal(driver, 8, lambda browser: re.fullmatch(
+            selected_year, browser.find_element(By.CSS_SELECTOR, PORTAL_YEAR_BUTTON).text.strip()
+        ))
+    except TimeoutException as error:
+        raise PortalFailure("site_unavailable", "공단에서 요청 사업연도를 선택할 수 없습니다.") from error
+
+
+def completed_portal_result(response, screen, previous_screen, year, period):
+    total, records = response["total"], response["rows"]
+    # A partial page or an unreflected response cannot establish an outcome.
+    if total != len(records) or screen == previous_screen:
+        return None
+    if total == 0:
+        return ([], True) if screen["empty"] and not screen["rows"] and screen["count"] is None else None
+
+    def measurement_statuses(rows):
+        return sorted(
+            str(status or "").strip()
+            for kind, biz_year, half, status in rows
+            if kind == "측정" and str(biz_year).strip().removesuffix("년") == year and half == period
+        )
+
+    if screen["empty"] or (screen["count"] or "").replace(",", "") != str(total):
+        return None
+    statuses = measurement_statuses(records)
+    if not statuses:
+        raise PortalFailure("site_unavailable", "완료된 공단 결과에서 요청 연도·주기의 신청 여부를 확인하지 못했습니다.")
+    if measurement_statuses(screen["rows"]) != statuses:
+        return None
+    return ([[year, period, status] for status in statuses], False)
+
+
 def lookup_with_driver(driver, sanjae, commencement, representative, year, period):
     sanjae = re.sub(r"\D", "", str(sanjae or ""))
     commencement = re.sub(r"\D", "", str(commencement or ""))
@@ -482,12 +573,24 @@ def lookup_with_driver(driver, sanjae, commencement, representative, year, perio
     commencement_field.send_keys(commencement)
 
     button = driver.find_element(By.XPATH, '//*[@id="contents"]/article/div[1]/button')
+    fields = [business_field, representative_field, commencement_field]
+    values = [sanjae, representative, commencement]
+    portal_search = None
+    if button.text.strip() == "검색" and [field.get_dom_attribute("title") for field in fields] == [
+        "사업장관리번호", "대표자", "사업장 개시번호"
+    ]:
+        select_portal_search_year(driver, year)
+        portal_search = {
+            "endpoint": PORTAL_SEARCH_ENDPOINT,
+            "columns": PORTAL_RESULT_COLUMNS,
+            "fields": dict(zip(("bplcMngNo", "bplcRprsvNm", "bplcStrtNo", "bizYear"), [*values, year])),
+        }
+
     previous = lookup_snapshot(driver)
-    contract = observe_lookup_requests(driver, button, [business_field, representative_field, commencement_field],
-                                       [sanjae, representative, commencement])
+    contract = observe_lookup_requests(driver, button, fields, values, portal_search)
     if contract is None:
         raise PortalFailure("site_unavailable", "공단 조회 양식의 입력과 응답을 연결할 수 없습니다.")
-    navigation = LookupDocumentResponse(driver, contract)
+    navigation = None if portal_search else LookupDocumentResponse(driver, contract)
     check_portal_access(driver)  # Only collect navigation requests after the click.
     button.click()
     observed_response = False
@@ -503,6 +606,14 @@ def lookup_with_driver(driver, sanjae, commencement, representative, year, perio
                 raise PortalFailure("portal_restricted", f"공단 HTTP {status} 접근 제한", retry)
             raise PortalFailure("site_unavailable", f"공단 HTTP {status} 응답 오류")
         same_document = current["document"] == previous["document"]
+        if portal_search:
+            response = current["portalResult"] if same_document and current["matched"] == 1 else None
+            if response is None:
+                return False
+            observed_response = True
+            if current["busy"]:
+                return False
+            return completed_portal_result(response, current["portalScreen"], previous["portalScreen"], year, period)
         if same_document:
             response = current["response"] if current["matched"] == 1 else []
         else:
@@ -512,17 +623,17 @@ def lookup_with_driver(driver, sanjae, commencement, representative, year, perio
         observed_response = True
         if current["busy"] or current["rows"] != response or (same_document and response == previous["rows"]):
             return False
-        return response
+        return response, False
 
     try:
-        rows = wait_for_portal(driver, 12, completed_result, navigation.observe)
+        rows, explicit_empty = wait_for_portal(driver, 12, completed_result, navigation.observe if navigation else None)
     except TimeoutException as error:
         message = ("완료된 공단 응답과 화면의 조회 결과가 일치하지 않습니다." if observed_response
                    else "이번 공단 조회가 완료됐음을 확인할 수 없습니다.")
         raise PortalFailure("site_unavailable", message) from error
     driver.execute_script("window.__nationalSupportLookup?.stop();")
     check_portal_access(driver)
-    result = classify_lookup_presentation(rows, False, year, period)
+    result = classify_lookup_presentation(rows, explicit_empty, year, period)
 
     print_log(f"건강디딤돌 결과 조회 판정: {result}")
     return result
