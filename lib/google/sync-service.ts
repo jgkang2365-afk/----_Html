@@ -2,6 +2,7 @@ import { createSurveyEvent, updateSurveyEvent, deleteSurveyEvent, getSurveyEvent
 import { SupabaseClient } from "@supabase/supabase-js";
 import { resolveCalendarColorId } from "./calendar-policy";
 import {
+  formatCalendarBusinessManager,
   formatCalendarMeasurementParticipants,
   resolveCalendarLeadParticipant,
 } from "./calendar-staff-display";
@@ -68,6 +69,20 @@ export async function syncBusinessToCalendar(
     const validSurveys = surveys || [];
     console.log(`[Sync Service] Found ${validSurveys.length} survey dates for ${code}`);
 
+    // 직위는 같은 사업장·연도·주기의 측정사업장 자료에서 모든 측정일에 공통으로 조회한다.
+    let managerReference = null;
+    if (isConfirmedStatus && targetBiz.manager_name && validSurveys.some(s => s.measurement_date)) {
+      const { data, error } = await supabase
+        .from("measurement_business")
+        .select("manager_name, manager_position")
+        .eq("code", code)
+        .eq("year", yearNum)
+        .eq("period", periodStr)
+        .maybeSingle();
+      if (error) console.warn("[Sync Service] Manager position lookup failed:", error.code);
+      managerReference = data;
+    }
+
     // 3. 미수 정보 조회 (공통)
     let unpaidText = "";
     try {
@@ -123,7 +138,7 @@ export async function syncBusinessToCalendar(
 
       const { data: currentJournal, error: journalError } = await supabase
             .from("measurement_journal")
-            .select("k2b_send_date, electronic_invoice_date, measurement_fee_business")
+            .select("k2b_send_date, electronic_invoice_date, measurement_fee_business, manager_name, manager_position")
             .eq("code", code)
             .eq("measurement_year", survey.year)
             .eq("measurement_period", survey.period)
@@ -138,7 +153,7 @@ export async function syncBusinessToCalendar(
           사업장코드: ${code}
           사업장: ${targetBiz.business_name}
           주소: ${targetBiz.address || "주소 미입력"}
-          담당자: ${targetBiz.manager_name || "미지정"}
+          담당자: ${formatCalendarBusinessManager(targetBiz.manager_name, managerReference, currentJournal)}
           연락처: ${targetBiz.manager_mobile || targetBiz.phone || "없음"}
           비고: ${targetBiz.notes || ""}
         `.trim(),

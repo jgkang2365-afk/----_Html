@@ -7,9 +7,27 @@ import {
 } from "../lib/google/calendar-policy";
 import {
   CALENDAR_MEASUREMENT_PARTICIPANT_PRIORITY,
+  formatCalendarBusinessManager,
   formatCalendarMeasurementParticipants,
   resolveCalendarLeadParticipant,
 } from "../lib/google/calendar-staff-display";
+
+test("사업장 담당자는 같은 사람의 측정사업장 직위를 우선하고 없으면 해당 주기 일지로 보완한다", () => {
+  const master = { manager_name: "김담당 ", manager_position: " 과장 " };
+  const journal = { manager_name: "김담당", manager_position: "대리" };
+  assert.equal(formatCalendarBusinessManager(" 김담당", master, journal), "김담당 과장");
+  assert.equal(formatCalendarBusinessManager("김담당", null, journal), "김담당 대리");
+  assert.equal(formatCalendarBusinessManager("김담당", { ...master, manager_position: " " }, journal), "김담당 대리");
+  assert.equal(formatCalendarBusinessManager("박담당", master, journal), "박담당");
+  assert.equal(formatCalendarBusinessManager(null, master, journal), "미지정");
+});
+
+test("직위가 없거나 이름에 이미 포함된 경우 중복이나 빈칸을 붙이지 않는다", () => {
+  assert.equal(formatCalendarBusinessManager("김담당", null, null), "김담당");
+  for (const name of ["김담당 과장", "김담당과장", "김담당(과장)"]) {
+    assert.equal(formatCalendarBusinessManager(name, { manager_name: name, manager_position: "과장" }, null), name);
+  }
+});
 
 test("K2B 전송일과 계산서 발행일이 있으면 완료 색상을 사용한다", () => {
   const journal = {
