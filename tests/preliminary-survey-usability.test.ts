@@ -210,7 +210,7 @@ test("노동관서 조회는 짧은 행정명·시군구·전체 주소를 같�
 test("노동관서 조회는 광역 입력의 복수 후보를 임의 선택하지 않는다", () => {
   const result = lookupLaborOffices("충남", laborDirectory);
   assert.equal(result.status, "ambiguous");
-  assert.deepEqual(result.candidates.map((office) => office.office_code), ["BORYEONG", "CHEONAN"]);
+  assert.deepEqual(result.candidates, []);
   const incompleteReferences = {
     ...laborDirectory,
     offices: [
@@ -242,7 +242,7 @@ test("실제 관할 표기에서 충남 아산은 천안만, 광역 단독·동�
   for (const query of ["중구", "고성군"]) {
     const result = lookupLaborOffices(query, directory);
     assert.equal(result.status, "ambiguous", query);
-    assert.ok(result.candidates.length > 1, query);
+    assert.deepEqual(result.candidates, [], query);
   }
 });
 

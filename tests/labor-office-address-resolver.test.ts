@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { lookupLaborOffices } from "../lib/labor-offices/lookup";
 import {
   LaborOfficeAliasRow,
   LaborOfficeDirectory,
@@ -77,6 +78,48 @@ const aliases: LaborOfficeAliasRow[] = Object.entries(persistenceByCode).map(
   })
 );
 const directory: LaborOfficeDirectory = { offices, aliases };
+
+test("노동관서 조회와 측정일지는 상위 지역과 시군구를 함께 판정해 같은 관서만 반환한다", () => {
+  for (const [address, code] of [
+    ["대전&동구", "DAEJEON"], ["대전 & 서구", "DAEJEON"],
+    ["대전동구", "DAEJEON"], ["대전＆동구", "DAEJEON"],
+    ["대전 동구", "DAEJEON"], ["대전광역시 동구 대전로 277-12 (대성동)", "DAEJEON"],
+    ["대구&동구", "DAEGU"], ["대구&서구", "DAEGU_SEOBU"],
+    ["부산광역시&동구", "BUSAN"], ["울산 동구", "ULSAN_DONGBU"],
+    ["강원&고성군", "GANGNEUNG"], ["경남&고성군", "TONGYEONG"],
+    ["경기 수원시 영통구", "GYEONGGI"], ["충남 아산", "CHEONAN"],
+    ["경기&광주", "SEONGNAM"],
+    ["경북 칠곡군 석적읍 중리 구미국가산업단지", "GUMI"],
+  ]) {
+    const journal = resolveLaborOfficeAddressFromDirectory(address, directory);
+    const lookup = lookupLaborOffices(address, directory);
+    assert.equal(journal.officeCode, code, address);
+    assert.equal(lookup.status, "matched", address);
+    assert.deepEqual(lookup.candidates.map(office => office.office_code), [code], address);
+  }
+  for (const query of ["동구", "서구", "충남", "고성군", "경북&동구", "서울&동구", "대전&부산&동구", "대전&천안시", "대전&부산진구"]) {
+    const result = resolveLaborOfficeAddressFromDirectory(query, directory);
+    assert.equal(result.officeCode, null, query);
+    assert.equal(result.designatedOffice, null, query);
+    assert.deepEqual(lookupLaborOffices(query, directory), { status: result.status, candidates: [] }, query);
+  }
+  assert.equal(lookupLaborOffices("천안지청", directory).candidates[0]?.office_code, "CHEONAN");
+});
+
+test("칠곡군은 관할표가 명시한 구미국가산업단지만 구미로 분리한다", () => {
+  for (const [address, code] of [
+    ["칠곡군", "DAEGU_SEOBU"], ["경북 칠곡군 석적읍 중리", "DAEGU_SEOBU"],
+    ["경북 칠곡군 석적읍 중리 일반산업단지", "DAEGU_SEOBU"],
+    ["칠곡군 가산면 구미국가산업단지", "DAEGU_SEOBU"],
+    ["칠곡&구미국가산업단지", "GUMI"],
+    ["칠곡군 석적읍 중리 구미국가산업단지 외", "DAEGU_SEOBU"],
+    ["칠곡군&구미국가산업단지", "GUMI"], ["경북 칠곡군 구미국가 산업단지", "GUMI"],
+    ["칠곡군 석적읍 중리 구미국가산업단지", "GUMI"],
+  ]) {
+    assert.equal(resolveLaborOfficeAddressFromDirectory(address, directory).officeCode, code, address);
+    assert.deepEqual(lookupLaborOffices(address, directory).candidates.map(o => o.office_code), [code], address);
+  }
+});
 
 test("labor_offices 관할정보로 대표 주소를 office_code와 UI 약칭까지 판정한다", () => {
   const cases = [
