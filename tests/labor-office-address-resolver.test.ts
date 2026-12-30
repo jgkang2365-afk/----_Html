@@ -81,6 +81,7 @@ test("labor_offices 관할정보로 대표 주소를 office_code와 UI 약칭까
     ["제주특별자치도 제주시", "GWANGJU_JEJU", "광주"],
     ["제주특별자치도 서귀포시", "GWANGJU_JEJU", "광주"],
     ["광주광역시", "GWANGJU", "광주"],
+    ["대전광역시 동구 대전로 277-12 (대성동)", "DAEJEON", "대전"],
     ["충남 천안시", "CHEONAN", "천안"],
     ["충남 보령시", "BORYEONG", "보령"],
     ["대구 달서구", "DAEGU_SEOBU", "대구서부"],

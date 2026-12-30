@@ -13,6 +13,8 @@ test("journal search는 persistence와 current labor office 표시값을 분리�
     /normalizedAddress\s*\? resolveLaborOfficeAddressFromDirectory\(normalizedAddress, directory\)/
   );
   assert.match(source, /journal\.office_code = journalOffice\.officeCode/);
+  assert.match(source, /journal\.resolved_office_jurisdiction = journalOffice\.resolvedOfficeJurisdiction/);
+  assert.match(source, /journal\.designated_office_is_derived = !finalDesignatedOffice/);
   assert.match(
     source,
     /journal\.office_jurisdiction_display = journalOffice\.officeJurisdictionDisplay/

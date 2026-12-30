@@ -1,6 +1,8 @@
 import { DESIGNATED_OFFICE_OPTIONS } from "@/lib/constants/designated-offices";
 
-export interface MeasurementRevenue {
+import type { UnpaidContact } from "@/lib/journal/unpaid-contact";
+
+export interface MeasurementRevenue extends UnpaidContact {
   id: number;
   code: string;
   measurement_year: number;

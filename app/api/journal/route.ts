@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { parseUnpaidContact } from "@/lib/journal/unpaid-contact";
 import { createClient } from "@/lib/supabase/server";
 import { checkPermission } from "@/lib/auth/check-permission";
 import { getUser } from "@/lib/auth/get-user";
@@ -46,6 +47,8 @@ export async function POST(request: NextRequest) {
     }
 
     const body = await request.json();
+    const unpaidContact = parseUnpaidContact(body);
+    if (unpaidContact.error) return NextResponse.json({ error: unpaidContact.error }, { status: 400 });
     const k2bSendDateError = validateUserEnteredK2BSendDate(body.k2b_send_date);
     if (k2bSendDateError) return NextResponse.json({ error: k2bSendDateError }, { status: 400 });
     console.log(`[POST /api/journal] 요청 데이터: code=${body.code}, year=${body.measurement_year || body.measurementYear}, period=${body.measurement_period || body.measurementPeriod}`);
@@ -231,6 +234,7 @@ export async function POST(request: NextRequest) {
           commencement_number: cleanToDigits(body.commencement_number || businessData.commencement_number),
           // body에서 전달된 모든 필드 (번호 필드 제외)
           ...bodyWithoutNumbers,
+          ...unpaidContact.fields,
           // 필수 필드 (body에 없으면 기존 값 유지)
           code: body.code || existingJournal.code,
           measurement_year: measurementYear,
@@ -564,6 +568,7 @@ export async function POST(request: NextRequest) {
         return body.invoice_email_2 || null;
       })(),
       // 측정비 정보 (body에서 가져오기)
+      ...unpaidContact.fields,
       measurement_fee_total: body.measurement_fee_total ? parseFloat(String(body.measurement_fee_total).replace(/,/g, "")) || null : null,
       measurement_fee_business: body.measurement_fee_business ? parseFloat(String(body.measurement_fee_business).replace(/,/g, "")) || null : null,
       measurement_fee_national: body.measurement_fee_national ? parseFloat(String(body.measurement_fee_national).replace(/,/g, "")) || null : null,
@@ -639,7 +644,6 @@ export async function POST(request: NextRequest) {
     if (insertError) {
       console.error("측정일지 생성 오류:", insertError);
       console.error("오류 상세:", JSON.stringify(insertError, null, 2));
-      console.error("입력 데이터:", JSON.stringify(journalData, null, 2));
 
       // 더 자세한 오류 메시지 제공
       let errorMessage = "측정일지 생성 중 오류가 발생했습니다.";

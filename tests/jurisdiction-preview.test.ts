@@ -96,7 +96,7 @@ test("계획 생성은 주소가 있으면 labor_offices persistence를 새 targ
 test("측정일지 주소 자동판정은 pending·실패 시 과거 지청을 저장하지 않는다", () => {
   const source = read("components/features/JournalEditForm.tsx");
 
-  assert.match(source, /setAutoFilling\(true\)[\s\S]{0,260}office_jurisdiction: ""[\s\S]{0,80}designated_office: ""/);
+  assert.match(source, /setAutoFilling\(true\)[\s\S]{0,260}office_jurisdiction: ""[\s\S]{0,80}designated_office: preservedDesignation/);
   assert.match(source, /if \(!response\.ok\) throw new Error/);
   assert.match(source, /setOfficeJurisdictionDisplay\("판정 실패"\)/);
   assert.match(source, /if \(autoFilling\)[\s\S]{0,160}판정이 끝난 뒤 다시 저장/);

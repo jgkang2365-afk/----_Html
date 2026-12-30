@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { parseUnpaidContact } from "@/lib/journal/unpaid-contact";
 import { createClient } from "@/lib/supabase/server";
 import { checkPermission } from "@/lib/auth/check-permission";
 import { getUser } from "@/lib/auth/get-user";
@@ -37,6 +38,8 @@ export async function PUT(
 
     const journalId = params.id;
     const body = await request.json();
+    const unpaidContact = parseUnpaidContact(body);
+    if (unpaidContact.error) return NextResponse.json({ error: unpaidContact.error }, { status: 400 });
     // 자릿수 검증 (추가된 요구사항: 사업자 10자리, 산재/개시 11자리)
     const bNum = body.business_number;
     const sNum = body.industrial_accident_number;
@@ -538,6 +541,7 @@ export async function PUT(
       measurement_fee_total: bodyClean.measurement_fee_total !== undefined ? bodyClean.measurement_fee_total : existingJournal.measurement_fee_total,
       measurement_fee_business: bodyClean.measurement_fee_business !== undefined ? bodyClean.measurement_fee_business : existingJournal.measurement_fee_business,
       measurement_fee_national: bodyClean.measurement_fee_national !== undefined ? bodyClean.measurement_fee_national : existingJournal.measurement_fee_national,
+      ...unpaidContact.fields,
 
       // 입금 정보
       deposit_date_business: bodyClean.deposit_date_business !== undefined ? bodyClean.deposit_date_business : existingJournal.deposit_date_business,
@@ -595,7 +599,6 @@ export async function PUT(
 
       // 필드 길이 초과 오류인 경우 상세 정보 출력
       if (updateError.code === '22001' && updateError.message.includes('too long')) {
-        console.error("필드 길이 초과 오류 - 업데이트 데이터:", JSON.stringify(updateData, null, 2));
 
         // 각 필드의 길이 확인
         const fieldLengths: Record<string, number> = {};

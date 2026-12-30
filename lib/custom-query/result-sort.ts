@@ -1,18 +1,13 @@
+import { REPORT_FIELDS } from "../custom-reports/fields";
+
 export type SortDirection = "asc" | "desc";
 export type SortFieldType = "string" | "number" | "date";
 export interface SortRule { field: string; direction: SortDirection }
 
 /** Column keys are authoritative; identifiers such as business codes stay strings. */
-export const RESULT_SORT_FIELD_TYPES: Record<string, SortFieldType> = {
-  code: "string", business_name: "string", measurement_year: "number", measurement_period: "string",
-  designated_office: "string", designated_office_report_status: "string", office_jurisdiction: "string",
-  national_support_status: "string", measurement_fee_business: "number", measurement_fee_national: "number",
-  measurement_fee_total: "number", representative_name: "string", manager_name: "string",
-  manager_mobile: "string", manager_email: "string", electronic_invoice_date: "date",
-  measurement_start_date: "date", measurement_end_date: "date", preliminary_surveyor: "string",
-  plan_manager: "string", actual_measurer: "string", report_writer: "string", measurer: "string",
-  k2b_send_date: "date", note: "string", special_notes: "string",
-};
+export const RESULT_SORT_FIELD_TYPES: Record<string, SortFieldType> = Object.fromEntries(
+  REPORT_FIELDS.map(({ key, type }) => [key, type]),
+);
 
 export const isSortableField = (field: string): boolean =>
   Object.prototype.hasOwnProperty.call(RESULT_SORT_FIELD_TYPES, field);
