@@ -16,6 +16,8 @@ import { LoadingSpinner } from "@/components/ui/LoadingSpinner";
 import { Alert } from "@/components/ui/Alert";
 import { Checkbox } from "@/components/ui/Checkbox";
 import { useUser } from "@/hooks/use-user";
+import { customReportRow, fieldByKey, reportColumns, reportFieldSearchText, REPORT_FIELDS, type ColumnConfig } from "@/lib/custom-reports/fields";
+import { ReportFieldPicker } from "./ReportFieldPicker";
 import {
   TableHeader,
   TableBody,
@@ -31,12 +33,6 @@ const formatCurrency = (value: any): string => {
   return isNaN(num) ? "0" : num.toLocaleString("ko-KR");
 };
 
-// 가용 컬럼 정보 구조
-interface ColumnConfig {
-  key: string;
-  label: string;
-  visible: boolean;
-}
 
 // 동적 필터 조건 구조
 interface FilterRule {
@@ -121,35 +117,12 @@ export const CustomQueryExport: React.FC = () => {
   const [templateSaving, setTemplateSaving] = useState<boolean>(false);
   const selectedTemplate = templates.find((template) => template.id === selectedTemplateId);
 
-  // 컬럼 구성 상태 (순서 및 여부)
-  const [columns, setColumns] = useState<ColumnConfig[]>([
-    { key: "code", label: "사업장코드", visible: true },
-    { key: "business_name", label: "사업장명", visible: true },
-    { key: "measurement_year", label: "측정년도", visible: true },
-    { key: "measurement_period", label: "측정주기", visible: true },
-    { key: "designated_office", label: "지정지청", visible: true },
-    { key: "designated_office_report_status", label: "지정기관선정신고서", visible: false },
-    { key: "office_jurisdiction", label: "관할지청", visible: true },
-    { key: "national_support_status", label: "국고지원여부", visible: true },
-    { key: "measurement_fee_business", label: "사업장부담금(자부담)", visible: true },
-    { key: "measurement_fee_national", label: "국고지원금", visible: true },
-    { key: "measurement_fee_total", label: "총 측정비", visible: true },
-    { key: "representative_name", label: "대표자명", visible: false },
-    { key: "manager_name", label: "담당자명", visible: false },
-    { key: "manager_mobile", label: "담당자휴대폰", visible: false },
-    { key: "manager_email", label: "담당자이메일", visible: false },
-    { key: "electronic_invoice_date", label: "계산서발행일", visible: false },
-    { key: "measurement_start_date", label: "측정시작일", visible: false },
-    { key: "measurement_end_date", label: "측정종료일", visible: false },
-    { key: "preliminary_surveyor", label: "예비조사원", visible: false },
-    { key: "plan_manager", label: "계획담당자", visible: false },
-    { key: "actual_measurer", label: "실제측정자", visible: false },
-    { key: "report_writer", label: "보고서작성자", visible: false },
-    { key: "measurer", label: "측정자", visible: false },
-    { key: "k2b_send_date", label: "K2B전송일", visible: false },
-    { key: "note", label: "측정일지 비고", visible: false },
-    { key: "special_notes", label: "특이사항", visible: false },
-  ]);
+  const [columns, setColumns] = useState<ColumnConfig[]>(() => reportColumns());
+  const visibleCols = columns.filter((col) => col.visible);
+  const [columnSearch, setColumnSearch] = useState("");
+  const query = reportFieldSearchText(columnSearch);
+  const matchingColumns = columns.map((col, index) => ({ col, index }))
+    .filter(({ col }) => reportFieldSearchText(col.label).includes(query));
   const initialResultSearchFields = useRef(columns.map((column) => column.key));
 
   // 검색 환경설정은 서버 템플릿과 분리하여 로그인 사용자별 브라우저에 보존합니다.
@@ -213,32 +186,6 @@ export const CustomQueryExport: React.FC = () => {
     };
   }, [isSortSettingsOpen]);
 
-  // 필터 대상 필드 스펙
-  const FILTER_FIELDS = [
-    { key: "code", label: "사업장코드", type: "string" },
-    { key: "business_name", label: "사업장명", type: "string" },
-    { key: "measurement_year", label: "측정년도", type: "number" },
-    { key: "measurement_period", label: "측정주기", type: "string" },
-    { key: "designated_office", label: "지정지청", type: "string" },
-    { key: "designated_office_report_status", label: "지정기관선정신고서", type: "string" },
-    { key: "office_jurisdiction", label: "관할지청", type: "string" },
-    { key: "national_support_status", label: "국고지원여부", type: "string" },
-    { key: "representative_name", label: "대표자명", type: "string" },
-    { key: "manager_name", label: "담당자명", type: "string" },
-    { key: "preliminary_surveyor", label: "예비조사원", type: "string" },
-    { key: "plan_manager", label: "계획담당자", type: "string" },
-    { key: "actual_measurer", label: "실제측정자", type: "string" },
-    { key: "report_writer", label: "보고서작성자", type: "string" },
-    { key: "measurer", label: "측정자", type: "string" },
-    { key: "note", label: "측정일지 비고", type: "string" },
-    { key: "special_notes", label: "특이사항", type: "string" },
-    { key: "electronic_invoice_date", label: "계산서발행일", type: "date" },
-    { key: "measurement_start_date", label: "측정시작일", type: "date" },
-    { key: "k2b_send_date", label: "K2B전송일", type: "date" },
-    { key: "measurement_fee_business", label: "사업장부담금", type: "number" },
-    { key: "measurement_fee_national", label: "국고지원금", type: "number" },
-    { key: "measurement_fee_total", label: "총 측정비", type: "number" },
-  ];
 
   // 필터 비교 연산자
   const FILTER_OPERATORS = [
@@ -271,7 +218,7 @@ export const CustomQueryExport: React.FC = () => {
   ];
 
   // 1. 서버 API로부터 데이터베이스 전체 또는 필터링 로드
-  const fetchRawData = async () => {
+  const fetchRawData = useCallback(async () => {
     const requestId = ++summaryRequestId.current;
     const params = new URLSearchParams();
     if (loadYear) params.append("measurementYear", loadYear);
@@ -290,7 +237,7 @@ export const CustomQueryExport: React.FC = () => {
         if (!response.ok || result.success !== true || !Array.isArray(result.data) || result.count !== result.data.length) {
           throw new Error(result.error || "서버로부터 전체 데이터를 로드하지 못했습니다.");
         }
-        setRawData(toOfficeDisplayRows(result.data));
+        setRawData(toOfficeDisplayRows(result.data).map(customReportRow));
         return;
       }
     } catch (err: any) {
@@ -301,12 +248,12 @@ export const CustomQueryExport: React.FC = () => {
     } finally {
       if (requestId === summaryRequestId.current) setLoading(false);
     }
-  };
+  }, [loadYear, loadPeriod]);
 
   // 대분류 필터(년도/주기) 변경 시 자동 리로드
   useEffect(() => {
     fetchRawData();
-  }, [loadYear, loadPeriod]);
+  }, [fetchRawData]);
 
   const fetchTemplatesFromServer = useCallback(async () => {
     const response = await fetch("/api/custom-query-templates", { cache: "no-store" });
@@ -380,10 +327,9 @@ export const CustomQueryExport: React.FC = () => {
       return itemValue !== null && itemValue !== undefined && String(itemValue).trim() !== "";
     }
 
-    if (itemValue === null || itemValue === undefined) return false;
-
     const targetValue = filter.value.trim();
     if (!targetValue) return true;
+    if (itemValue === null || itemValue === undefined) return false;
 
     const compareValues = targetValue
       .split(/[,|]/)
@@ -397,7 +343,7 @@ export const CustomQueryExport: React.FC = () => {
       ? String(item.office_jurisdiction_original ?? "").toLowerCase()
       : null;
 
-    const fieldSpec = FILTER_FIELDS.find((f) => f.key === filter.field);
+    const fieldSpec = fieldByKey.get(filter.field);
 
     if (fieldSpec?.type === "number") {
       const numItem = Number(itemValue);
@@ -449,7 +395,7 @@ export const CustomQueryExport: React.FC = () => {
 
   // 5. 필터 규칙 편집 핸들러
   const handleAddFilter = () => {
-    const defaultField = FILTER_FIELDS[0].key;
+    const defaultField = REPORT_FIELDS[0].key;
     const newRule: FilterRule = {
       id: Math.random().toString(36).substr(2, 9),
       field: defaultField,
@@ -505,9 +451,9 @@ export const CustomQueryExport: React.FC = () => {
     setColumns(newCols);
   };
 
-  const handleMoveColumn = (index: number, direction: "up" | "down") => {
-    const targetIndex = direction === "up" ? index - 1 : index + 1;
-    reorderColumns(index, targetIndex);
+  const handleMoveColumn = (position: number, direction: "up" | "down") => {
+    const neighbor = matchingColumns[position + (direction === "up" ? -1 : 1)];
+    if (neighbor) reorderColumns(matchingColumns[position].index, neighbor.index);
   };
 
   const handleColumnDrop = (targetIndex: number) => {
@@ -520,6 +466,10 @@ export const CustomQueryExport: React.FC = () => {
     setColumns(
       columns.map((c) => (c.key === key ? { ...c, visible: !c.visible } : c))
     );
+  };
+
+  const setAllColumnsVisible = (visible: boolean) => {
+    setColumns((current) => current.map((col) => ({ ...col, visible })));
   };
 
   // 7. 템플릿 저장 및 불러오기 핸들러
@@ -591,15 +541,8 @@ export const CustomQueryExport: React.FC = () => {
 
     setFilters(target.filters || []);
     setSorts(normalizeSortRules(target.sorts));
-    if (target.columns && target.columns.length > 0) {
-      const mergedCols = [...target.columns];
-      columns.forEach((column) => {
-        if (!mergedCols.some((savedColumn) => savedColumn.key === column.key)) {
-          mergedCols.push(column);
-        }
-      });
-      setColumns(mergedCols);
-    }
+    setColumns(reportColumns(target.columns));
+    setColumnSearch("");
     setSelectedTemplateId(id);
     setTemplateIsPublic(target.isPublic);
     setNewTemplateName("");
@@ -765,7 +708,6 @@ export const CustomQueryExport: React.FC = () => {
       return;
     }
 
-    const visibleCols = columns.filter((c) => c.visible);
     if (visibleCols.length === 0) {
       alert("하나 이상의 컬럼을 선택해 주세요.");
       return;
@@ -780,15 +722,8 @@ export const CustomQueryExport: React.FC = () => {
           val = val || "미접수";
         }
 
-        // 금액 데이터는 숫자 타입으로 형변환하여 엑셀에서 연산 가능하도록 지원
-        if (
-          [
-            "measurement_fee_business",
-            "measurement_fee_national",
-            "measurement_fee_total",
-          ].includes(col.key)
-        ) {
-          row[col.label] = val !== null && val !== undefined ? Number(val) : 0;
+        if (fieldByKey.get(col.key)?.currency && val != null && val !== "") {
+          row[col.label] = Number(val);
         } else {
           row[col.label] = val !== null && val !== undefined ? val : "";
         }
@@ -962,7 +897,7 @@ export const CustomQueryExport: React.FC = () => {
               </div>
             ) : (
               filters.map((filter, idx) => {
-                const currentFieldSpec = FILTER_FIELDS.find((f) => f.key === filter.field);
+                const currentFieldSpec = fieldByKey.get(filter.field);
                 const isNoValOperator = ["is_empty", "is_not_empty"].includes(filter.operator);
 
                 return (
@@ -984,22 +919,10 @@ export const CustomQueryExport: React.FC = () => {
                     </button>
 
                     {/* 대상 필드 선택 */}
-                    <div className="w-40">
-                      <Select
-                        value={filter.field}
-                        onChange={(e) =>
-                          handleUpdateFilter(filter.id, {
-                            field: e.target.value,
-                            value: "", // 필드 바뀔 시 초기화
-                          })
-                        }
-                        options={FILTER_FIELDS.map((ff) => ({
-                          value: ff.key,
-                          label: ff.label,
-                        }))}
-                        className="w-full text-sm"
-                      />
-                    </div>
+                    <ReportFieldPicker
+                      value={filter.field}
+                      onChange={(field) => handleUpdateFilter(filter.id, { field, value: "" })}
+                    />
 
                     {/* 연산자 선택 */}
                     <div className="w-40">
@@ -1009,7 +932,7 @@ export const CustomQueryExport: React.FC = () => {
                           handleUpdateFilter(filter.id, { operator: e.target.value })
                         }
                         options={FILTER_OPERATORS}
-                        className="w-full text-sm"
+                        className="w-full h-9 py-1.5 text-sm"
                       />
                     </div>
 
@@ -1031,7 +954,7 @@ export const CustomQueryExport: React.FC = () => {
                           onChange={(e) =>
                             handleUpdateFilter(filter.id, { value: e.target.value })
                           }
-                          className="w-full text-sm py-1.5 h-9"
+                          className="w-full text-sm py-1.5 h-9 md:h-9"
                         />
                       )}
                     </div>
@@ -1072,14 +995,56 @@ export const CustomQueryExport: React.FC = () => {
         {/* 컬럼 순서 및 여부 커스터마이저 (1/3 영역) */}
         <Card className="p-4 border border-surface-200 flex flex-col h-full max-h-[460px]">
           <div>
-            <h2 className="text-base font-semibold text-text-900">4. 출력 컬럼 설정 및 정렬</h2>
+            <div className="flex flex-wrap items-center justify-between gap-x-2">
+              <h2 className="text-base font-semibold text-text-900">4. 출력 컬럼 설정 및 정렬</h2>
+              <span className="text-xs text-text-600 tabular-nums" role="status">
+                전체 {columns.length}개 중 {visibleCols.length}개 선택
+              </span>
+            </div>
             <p className="text-xs text-text-500 mt-0.5">
               화면 조회 및 엑셀 출력에 반영할 열의 선택 상태와 순서를 바꿉니다.
             </p>
           </div>
 
-          <div className="flex-1 overflow-y-auto mt-4 space-y-1 pr-1 border border-surface-100 rounded-lg p-2 bg-surface-50">
-            {columns.map((col, idx) => (
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <div className="min-w-[130px] flex-1">
+              <Input
+                type="search"
+                aria-label="출력 컬럼 검색"
+                placeholder="출력 컬럼 검색"
+                className="h-9 md:h-9 text-sm"
+                value={columnSearch}
+                onChange={(event) => setColumnSearch(event.target.value)}
+              />
+            </div>
+            <div className="flex shrink-0 gap-1.5">
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                className="px-2.5 text-xs whitespace-nowrap"
+                title="검색과 관계없이 모든 컬럼 선택"
+                disabled={visibleCols.length === columns.length}
+                onClick={() => setAllColumnsVisible(true)}
+              >
+                전체 선택
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                className="px-2.5 text-xs whitespace-nowrap"
+                title="검색과 관계없이 모든 컬럼 해제"
+                disabled={visibleCols.length === 0}
+                onClick={() => setAllColumnsVisible(false)}
+              >
+                전체 해제
+              </Button>
+            </div>
+          </div>
+          <div className="flex-1 overflow-y-auto mt-2 space-y-1 pr-1 border border-surface-100 rounded-lg p-2 bg-surface-50">
+            {!matchingColumns.length && <p className="p-2 text-sm text-text-500">일치하는 컬럼이 없습니다.</p>}
+            {matchingColumns.map(({ col, index: idx }, position) => (
               <div
                 key={col.key}
                 onDragOver={(e) => e.preventDefault()}
@@ -1104,21 +1069,21 @@ export const CustomQueryExport: React.FC = () => {
                       onChange={() => handleToggleColumnVisibility(col.key)}
                       className="rounded border-surface-300 text-primary-600 focus:ring-primary-500"
                     />
-                    <span className="truncate">{col.label}</span>
+                    <span className="truncate" title={col.label}>{col.label}</span>
                   </label>
                 </div>
                 <div className="flex items-center gap-1">
                   <button
-                    onClick={() => handleMoveColumn(idx, "up")}
-                    disabled={idx === 0}
+                    onClick={() => handleMoveColumn(position, "up")}
+                    disabled={position === 0}
                     className="px-1.5 py-0.5 text-xs border border-surface-200 rounded bg-surface-50 hover:bg-surface-100 disabled:opacity-40 disabled:hover:bg-surface-50"
                     title="위로 이동"
                   >
                     ▲
                   </button>
                   <button
-                    onClick={() => handleMoveColumn(idx, "down")}
-                    disabled={idx === columns.length - 1}
+                    onClick={() => handleMoveColumn(position, "down")}
+                    disabled={position === matchingColumns.length - 1}
                     className="px-1.5 py-0.5 text-xs border border-surface-200 rounded bg-surface-50 hover:bg-surface-100 disabled:opacity-40 disabled:hover:bg-surface-50"
                     title="아래로 이동"
                   >
@@ -1306,7 +1271,7 @@ export const CustomQueryExport: React.FC = () => {
             <Button
               variant="primary"
               onClick={handleExportExcel}
-              disabled={loading || displayedResults.length === 0}
+              disabled={loading || displayedResults.length === 0 || visibleCols.length === 0}
               className="shrink-0 bg-success-600 hover:bg-success-700 border-success-600 focus:ring-success-500 font-semibold gap-1.5 shadow-sm"
             >
               <span className="sm:hidden">엑셀 다운로드</span>
@@ -1321,26 +1286,28 @@ export const CustomQueryExport: React.FC = () => {
           <div className="flex items-center justify-center py-20">
             <LoadingSpinner size="lg" />
           </div>
+        ) : visibleCols.length === 0 ? (
+          <p className="py-12 text-center text-sm text-text-500">
+            4번에서 출력할 컬럼을 선택해 주세요.
+          </p>
         ) : (
           <div className="overflow-x-auto rounded-lg border border-surface-200 bg-white shadow-sm lg:overflow-visible">
             <table className="w-max min-w-full caption-bottom text-base">
               <TableHeader className="bg-surface-50 sticky top-0 lg:top-[169px] z-30 shadow-xs">
                 <TableRow>
                   <TableHead className="w-12 text-center">번호</TableHead>
-                  {columns
-                    .filter((c) => c.visible)
-                    .map((col) => (
-                      <TableHead key={col.key} className="whitespace-nowrap font-semibold">
-                        {col.label}
-                      </TableHead>
-                    ))}
+                  {visibleCols.map((col) => (
+                    <TableHead key={col.key} className="whitespace-nowrap font-semibold">
+                      {col.label}
+                    </TableHead>
+                  ))}
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {displayedResults.length === 0 ? (
                   <TableRow>
                     <TableCell
-                      colSpan={columns.filter((c) => c.visible).length + 1}
+                      colSpan={visibleCols.length + 1}
                       className="text-center py-12 text-text-400"
                     >
                       조건에 만족하는 데이터가 존재하지 않습니다.
@@ -1350,15 +1317,10 @@ export const CustomQueryExport: React.FC = () => {
                   displayedResults.map((item, idx) => (
                     <TableRow key={item.id || idx} className={`hover:bg-surface-50/50 ${pendingReportStatusChanges[String(item.journal_id || item.id)] ? "bg-amber-50" : ""}`}>
                       <TableCell className="text-center text-xs text-text-400">{idx + 1}</TableCell>
-                      {columns
-                        .filter((c) => c.visible)
+                      {visibleCols
                         .map((col) => {
                           const val = item[col.key];
-                          const isCurrency = [
-                            "measurement_fee_business",
-                            "measurement_fee_national",
-                            "measurement_fee_total",
-                          ].includes(col.key);
+                          const isCurrency = fieldByKey.get(col.key)?.currency && val != null && val !== "";
 
                           const isReportStatus = col.key === "designated_office_report_status";
                           const isCheonan = toShortName(String(item.designated_office || "")) === "천안";

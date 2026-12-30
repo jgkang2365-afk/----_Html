@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useRef } from "react";
+import type { UnpaidContact } from "@/lib/journal/unpaid-contact";
 import { DESIGNATED_OFFICE_OPTIONS_WITHOUT_ALL, toShortName } from "@/lib/constants/designated-offices";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
@@ -24,13 +25,14 @@ import {
   type PreliminarySurveyDisplayModel,
 } from "@/lib/preliminary-survey-v2/display-model";
 
-interface JournalEntry {
+interface JournalEntry extends UnpaidContact {
   id: number | null;
   code: string;
   measurement_year: number;
   measurement_period: string;
   business_name: string;
   designated_office: string;
+  designated_office_is_derived?: boolean;
   address: string;
   completion_status: string;
   measurement_start_date: string | null;
@@ -41,6 +43,7 @@ interface JournalEntry {
   office_code?: string | null;
   office_jurisdiction?: string | null;
   office_jurisdiction_display?: string | null;
+  resolved_office_jurisdiction?: string | null;
   target_business_type?: "existing" | "first_measurement" | "external_new" | null;
   target_process_changed?: boolean | null;
   invoice_email_2?: string;
@@ -66,6 +69,11 @@ function getOfficeJurisdictionDisplay(
   return display ?? toShortName(persistence || "");
 }
 
+function initialOfficeDisplay(entry: JournalEntry) {
+  if (entry.address?.trim()) return entry.office_jurisdiction_display || "";
+  return getOfficeJurisdictionDisplay(entry.office_jurisdiction_display, entry.office_jurisdiction);
+}
+
 export const JournalEditForm: React.FC<JournalEditFormProps> = ({
   entry,
   onClose,
@@ -82,10 +90,17 @@ export const JournalEditForm: React.FC<JournalEditFormProps> = ({
   const [originalYear, setOriginalYear] = useState(entry.measurement_year);
   const [originalPeriod, setOriginalPeriod] = useState(entry.measurement_period);
   const [autoFilling, setAutoFilling] = useState(false);
-  const [officeJurisdictionDisplay, setOfficeJurisdictionDisplay] = useState(
-    getOfficeJurisdictionDisplay(entry.office_jurisdiction_display, entry.office_jurisdiction)
-  );
-  const addressAutoFillSequence = useRef(0);
+  const [officeJurisdictionDisplay, setOfficeJurisdictionDisplay] = useState(() => initialOfficeDisplay(entry));
+  const addressRequest = useRef<AbortController | null>(null);
+  const cancelAddressRequest = React.useCallback(() => {
+    addressRequest.current?.abort();
+    addressRequest.current = null;
+  }, []);
+  const addressEdited = useRef(false);
+  const selectedDesignation = useRef("");
+  const savedDesignation = entry.id && !entry.designated_office_is_derived
+    ? entry.designated_office || ""
+    : "";
   const currentRoleLoadSequence = useRef(0);
   const [mounted, setMounted] = useState(false);
   const [pendingNumberRequest, setPendingNumberRequest] = useState<any>(null);
@@ -128,12 +143,6 @@ export const JournalEditForm: React.FC<JournalEditFormProps> = ({
     setMounted(true);
   }, []);
 
-  useEffect(() => {
-    setOfficeJurisdictionDisplay(
-      getOfficeJurisdictionDisplay(entry.office_jurisdiction_display, entry.office_jurisdiction)
-    );
-  }, [entry.id, entry.office_jurisdiction, entry.office_jurisdiction_display]);
-
   const [formData, setFormData] = useState({
     // 기본 정보
     code: entry.code,
@@ -168,7 +177,7 @@ export const JournalEditForm: React.FC<JournalEditFormProps> = ({
       return [];
     })(),
     designated_office: entry.designated_office || "",
-    office_jurisdiction: entry.office_jurisdiction || "",
+    office_jurisdiction: entry.resolved_office_jurisdiction || entry.office_jurisdiction || "",
     document_number: entry.document_number || "",
     sequence_number: entry.sequence_number || "",
     five_plus_sequence: entry.five_plus_sequence || "",
@@ -219,6 +228,8 @@ export const JournalEditForm: React.FC<JournalEditFormProps> = ({
     measurement_fee_total: entry.measurement_fee_total || "",
     measurement_fee_business: entry.measurement_fee_business || "",
     measurement_fee_national: entry.measurement_fee_national || "",
+    unpaid_manager_name: entry.unpaid_manager_name || "",
+    unpaid_manager_mobile: entry.unpaid_manager_mobile || "",
 
     // 입금 정보
     deposit_total: entry.deposit_total || "",
@@ -360,14 +371,6 @@ export const JournalEditForm: React.FC<JournalEditFormProps> = ({
     }
   }, [formData.national_support_status]);
 
-  // 초기 로드 시 주소가 있으면 자동 입력 및 사업자번호 포맷팅
-  useEffect(() => {
-    if (entry.address && !entry.office_jurisdiction) {
-      handleAddressChange(entry.address);
-    }
-    // 사업자번호는 표시 시 포맷팅하므로 초기값은 그대로 사용
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
-
   // entry가 변경될 때 전회 측정비 정보 초기화
   useEffect(() => {
     // 수정 모드(entry.id가 있음)일 때는 전회치를 표시하지 않음
@@ -378,6 +381,7 @@ export const JournalEditForm: React.FC<JournalEditFormProps> = ({
 
   // 직전 측정일지 및 예비조사 데이터 자동 채우기
   useEffect(() => {
+    let cancelled = false;
     setSurveyInfo(null);
     setPreliminaryDisplay(null);
     setPreviousContactInfo({
@@ -398,6 +402,14 @@ export const JournalEditForm: React.FC<JournalEditFormProps> = ({
 
           if (response.ok) {
             const data = await response.json();
+            if (cancelled) return;
+            const reference = data.referenceData;
+            // 최신 주소도 직접 입력과 같은 판정을 거친다. 늦게 도착한 자료로 사용자 입력을 덮지 않는다.
+            if (reference?.source_type !== "none" && typeof reference?.address === "string" &&
+                reference.address.trim() && !addressEdited.current &&
+                reference.address.trim() !== entry.address?.trim()) {
+              void handleAddressChange(reference.address, selectedDesignation.current || savedDesignation);
+            }
 
             // 디버깅: 산재관리번호 확인
             console.log('[JournalEditForm] 직전 측정일지 데이터:', {
@@ -439,7 +451,6 @@ export const JournalEditForm: React.FC<JournalEditFormProps> = ({
                 console.log('[JournalEditForm] Reference Data (최신) 활용:', ref);
 
                 if (ref.manager_position) updated.manager_position = ref.manager_position;
-                if (ref.address) updated.address = ref.address;
                 if (ref.business_number) updated.business_number = ref.business_number;
                 if (ref.total_employees !== undefined && ref.total_employees !== null) {
                   updated.total_employees = String(ref.total_employees);
@@ -721,7 +732,8 @@ export const JournalEditForm: React.FC<JournalEditFormProps> = ({
       fetchPreviousData();
       fetchUnpaidInfo();
     }
-  }, [entry.id, entry.code, entry.measurement_year, entry.measurement_period, entry.business_name]); // eslint-disable-line react-hooks/exhaustive-deps
+    return () => { cancelled = true; };
+  }, [entry.id, entry.code, entry.measurement_year, entry.measurement_period, entry.business_name, entry.address, savedDesignation]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // 현재 역할값은 폼에서 선택된 code/year/period의 exact target만 사용한다.
   // 전회 담당자/측정비 등 비교용 previousData는 이 effect와 분리해 그대로 유지한다.
@@ -889,10 +901,11 @@ export const JournalEditForm: React.FC<JournalEditFormProps> = ({
   // 인가 갯수(Quota) 상태 추가
   const [officeQuota, setOfficeQuota] = useState<number | null>(null);
 
-  // 인가 갯수 조회 (년도/주기/지정지청 변경 시)
-  // 인가 갯수 조회 (년도/주기/지정지청 변경 시)
+  // 주소 판정으로 지정지청이 바뀌면 이전 지청의 늦은 응답은 무시한다.
   const { measurement_year, measurement_period, designated_office } = formData;
   useEffect(() => {
+    let cancelled = false;
+    setOfficeQuota(null);
     // 필수 조건 체크
     if (measurement_year && measurement_period && designated_office) {
       const fetchQuota = async () => {
@@ -900,6 +913,7 @@ export const JournalEditForm: React.FC<JournalEditFormProps> = ({
           const response = await fetch(`/api/admin/quotas?year=${measurement_year}`);
           if (response.ok) {
             const result = await response.json();
+            if (cancelled) return;
             const data = result.data || [];
 
             // 해당 주기와 지정지청에 맞는 쿼터 찾기
@@ -915,22 +929,16 @@ export const JournalEditForm: React.FC<JournalEditFormProps> = ({
               );
             }
 
-            if (matchingQuota) {
-              setOfficeQuota(matchingQuota.quota);
-            } else {
-              setOfficeQuota(null);
-            }
+            setOfficeQuota(matchingQuota?.quota ?? null);
           }
         } catch (err) {
-          console.error("인가 갯수 조회 오류:", err);
-          setOfficeQuota(null);
+          if (!cancelled) console.error("인가 갯수 조회 오류:", err);
         }
       };
 
       fetchQuota();
-    } else {
-      setOfficeQuota(null);
     }
+    return () => { cancelled = true; };
   }, [measurement_year, measurement_period, designated_office]);
 
   // entry가 변경될 때 formData 업데이트 (entry.id가 변경되면 전체 재초기화)
@@ -968,7 +976,7 @@ export const JournalEditForm: React.FC<JournalEditFormProps> = ({
       measurement_period: entry.measurement_period,
       note: noteArray,
       designated_office: entry.designated_office || "",
-      office_jurisdiction: entry.office_jurisdiction || "",
+      office_jurisdiction: entry.resolved_office_jurisdiction || entry.office_jurisdiction || "",
       document_number: entry.document_number || "",
       sequence_number: entry.sequence_number || "",
       five_plus_sequence: entry.five_plus_sequence || "",
@@ -1019,6 +1027,8 @@ export const JournalEditForm: React.FC<JournalEditFormProps> = ({
       measurement_fee_total: entry.measurement_fee_total || "",
       measurement_fee_business: entry.measurement_fee_business || "",
       measurement_fee_national: entry.measurement_fee_national || "",
+      unpaid_manager_name: entry.unpaid_manager_name || "",
+      unpaid_manager_mobile: entry.unpaid_manager_mobile || "",
 
       // 입금 정보
       deposit_total: entry.deposit_total || "",
@@ -1042,10 +1052,25 @@ export const JournalEditForm: React.FC<JournalEditFormProps> = ({
     setOriginalYear(entry.measurement_year);
     setOriginalPeriod(entry.measurement_period);
 
+    addressEdited.current = false;
+    selectedDesignation.current = "";
+    setAutoFilling(false);
+    setOfficeJurisdictionDisplay(initialOfficeDisplay(entry));
+    // 검색 결과에 주소 판정값이 있으면 재사용하고, 상세 조회 등 원본만 있는 경우 다시 판정한다.
+    if (entry.address?.trim() && (!entry.resolved_office_jurisdiction || !entry.office_jurisdiction_display)) {
+      void handleAddressChange(entry.address, savedDesignation);
+    }
+    return cancelAddressRequest;
 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     entry.id, 
+    entry.address,
+    entry.office_jurisdiction,
+    entry.office_jurisdiction_display,
+    entry.resolved_office_jurisdiction,
+    entry.designated_office,
+    savedDesignation,
     entry.note, 
     entry.code, 
     entry.measurement_year, 
@@ -1055,6 +1080,8 @@ export const JournalEditForm: React.FC<JournalEditFormProps> = ({
     entry.measurement_fee_total,
     entry.measurement_fee_business,
     entry.measurement_fee_national,
+    entry.unpaid_manager_name,
+    entry.unpaid_manager_mobile,
     entry.deposit_total,
     entry.total_employees,
     entry.completion_status,
@@ -1065,32 +1092,36 @@ export const JournalEditForm: React.FC<JournalEditFormProps> = ({
   ]); // entry의 주요 필드가 변경될 때 전체 재초기화
 
   // 주소 변경 시 자동으로 소재지 관할청과 지정한계_관할지청 업데이트
-  const handleAddressChange = async (newAddress: string) => {
-    const requestSequence = ++addressAutoFillSequence.current;
-    setFormData((previous) => ({ ...previous, address: newAddress }));
+  const handleAddressChange = async (newAddress: string, preservedDesignation = "") => {
+    cancelAddressRequest();
 
     if (!newAddress || newAddress.trim().length < 3) {
       setAutoFilling(false);
       setOfficeJurisdictionDisplay("");
       setFormData((previous) => ({
         ...previous,
+        address: newAddress,
         office_jurisdiction: "",
-        designated_office: "",
+        designated_office: preservedDesignation,
       }));
       return; // 주소가 너무 짧으면 자동 입력하지 않음
     }
 
+    const controller = new AbortController();
+    addressRequest.current = controller;
     setAutoFilling(true);
     // 새 주소 판정이 끝나기 전에 과거 주소의 관할 snapshot이 저장되지 않게 한다.
     setOfficeJurisdictionDisplay("");
     setFormData((previous) => ({
       ...previous,
+      address: newAddress,
       office_jurisdiction: "",
-      designated_office: "",
+      designated_office: preservedDesignation,
     }));
     try {
       const response = await fetch("/api/journal/auto-fill", {
         method: "POST",
+        signal: controller.signal,
         headers: {
           "Content-Type": "application/json",
         },
@@ -1100,27 +1131,22 @@ export const JournalEditForm: React.FC<JournalEditFormProps> = ({
       if (!response.ok) throw new Error(`주소 자동판정 실패 (${response.status})`);
 
       const data = await response.json();
-      if (requestSequence !== addressAutoFillSequence.current) return;
+      if (controller.signal.aborted) return;
       setOfficeJurisdictionDisplay(
         data.status === "matched" ? data.office_jurisdiction_display || "" : "판정 필요"
       );
       setFormData((prev) => ({
         ...prev,
         office_jurisdiction: data.status === "matched" ? data.office_jurisdiction || "" : "",
-        designated_office: data.status === "matched" ? data.designated_office || "" : "",
+        designated_office: preservedDesignation || (data.status === "matched" ? data.designated_office || "" : ""),
       }));
     } catch (err) {
+      if (controller.signal.aborted) return;
       console.error("자동 입력 오류:", err);
-      if (requestSequence === addressAutoFillSequence.current) {
-        setOfficeJurisdictionDisplay("판정 실패");
-        setFormData((previous) => ({
-          ...previous,
-          office_jurisdiction: "",
-          designated_office: "",
-        }));
-      }
+      setOfficeJurisdictionDisplay("판정 실패");
     } finally {
-      if (requestSequence === addressAutoFillSequence.current) {
+      if (!controller.signal.aborted) {
+        addressRequest.current = null;
         setAutoFilling(false);
       }
     }
@@ -1338,8 +1364,6 @@ export const JournalEditForm: React.FC<JournalEditFormProps> = ({
       const url = entry.id ? `/api/journal/${entry.id}` : "/api/journal";
       const method = entry.id ? "PUT" : "POST";
 
-      console.log(`[JournalEditForm] ${method} 요청 전송 데이터:`, submitData);
-
       let response = await fetch(url, {
         method,
         headers: {
@@ -1468,7 +1492,10 @@ export const JournalEditForm: React.FC<JournalEditFormProps> = ({
         <Input
           label="주소"
           value={formData.address}
-          onChange={(e) => handleAddressChange(e.target.value)}
+          onChange={(e) => {
+            addressEdited.current = true;
+            void handleAddressChange(e.target.value);
+          }}
           className="md:col-span-2 lg:col-span-3"
           placeholder={autoFilling ? "자동 입력 중..." : "주소 입력"}
         />
@@ -1765,7 +1792,7 @@ export const JournalEditForm: React.FC<JournalEditFormProps> = ({
         <h3 className="text-lg font-bold text-text-900 mb-4 pb-2 border-b-2 border-primary-500">
           측정비 정보
         </h3>
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4">
           <Input
             label="측정비(합계)"
             type="text"
@@ -1826,7 +1853,21 @@ export const JournalEditForm: React.FC<JournalEditFormProps> = ({
               </p>
             )}
           </div>
-          <div className="col-span-1 md:col-span-2 lg:col-span-3 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 mt-2 pt-4 border-t border-dashed border-gray-300">
+          <Input
+            label="미수담당자"
+            value={formData.unpaid_manager_name}
+            maxLength={100}
+            onChange={(e) => setFormData({ ...formData, unpaid_manager_name: e.target.value })}
+          />
+          <Input
+            label="미수담당 연락처"
+            type="tel"
+            value={formData.unpaid_manager_mobile}
+            maxLength={20}
+            placeholder="010-0000-0000"
+            onChange={(e) => setFormData({ ...formData, unpaid_manager_mobile: e.target.value })}
+          />
+          <div className="col-span-full grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 mt-2 pt-4 border-t border-dashed border-gray-300">
             <div className="flex flex-col gap-1 relative pb-5">
               <Input
                 label="계산서 메일"
@@ -2103,12 +2144,13 @@ export const JournalEditForm: React.FC<JournalEditFormProps> = ({
               value={formData.designated_office}
               onChange={(e) => {
                 const newOffice = e.target.value;
+                selectedDesignation.current = newOffice;
                 setFormData((prev) => ({
                   ...prev,
                   designated_office: newOffice
                 }));
               }}
-              options={designatedOfficeOptions}
+              options={[{ value: "", label: "선택" }, ...designatedOfficeOptions]}
               required
               disabled={autoFilling}
               className={autoFilling ? "bg-surface-50" : ""}

@@ -30,6 +30,9 @@ function resolveJournalOfficePresentation(
 
   return {
     officeCode: matched ? resolution.officeCode : null,
+    resolvedOfficeJurisdiction: matched && normalizedAddress
+      ? resolution.officeJurisdictionPersistence
+      : null,
     officeJurisdictionDisplay: matched
       ? resolution.officeJurisdictionDisplay
       : !normalizedAddress
@@ -507,12 +510,14 @@ export async function GET(request: NextRequest) {
         );
         journal.office_code = journalOffice.officeCode;
         journal.office_jurisdiction_display = journalOffice.officeJurisdictionDisplay;
+        journal.resolved_office_jurisdiction = journalOffice.resolvedOfficeJurisdiction;
 
         // designated_office 재검증 (주소 기반으로 다시 계산)
         // measurement_journal에 저장된 designated_office가 잘못되었을 수 있으므로
         // 주소 기반으로 다시 계산하여 검증
         // designated_office 결정: DB 값 우선, 없으면 주소/관할청 기반 계산
         let finalDesignatedOffice = journal.designated_office ? toShortName(journal.designated_office) : null;
+        journal.designated_office_is_derived = !finalDesignatedOffice;
 
         // DB에 값이 없는 경우에만 자동 계산 시도
         if (!finalDesignatedOffice) {
@@ -580,6 +585,7 @@ export async function GET(request: NextRequest) {
           designated_office: autoDesignatedOffice, // 약칭으로 자동 계산
           office_code: businessOffice.officeCode,
           office_jurisdiction_display: businessOffice.officeJurisdictionDisplay,
+          resolved_office_jurisdiction: businessOffice.resolvedOfficeJurisdiction,
           address: address,
           completion_status: business.completion_status || "미완료",
 

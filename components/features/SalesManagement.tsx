@@ -25,6 +25,7 @@ import { normalizeDateForInput } from "@/lib/utils/date-normalize";
 import { formatBusinessNumber, parseBusinessNumber } from "@/lib/utils/business-number";
 import { DESIGNATED_OFFICE_OPTIONS, DESIGNATED_OFFICES_FOR_SALES } from "@/lib/constants/designated-offices";
 import { JournalEditForm } from "./JournalEditForm";
+import { isValidMobileNumber, unpaidRecipient } from "@/lib/sales/unpaid-recipient";
 
 import * as XLSX from "xlsx";
 import {
@@ -228,6 +229,7 @@ export const SalesManagement: React.FC = () => {
     unpaidTotal: number;
     periodsText: string;
     managerName?: string;
+    isUnpaidManager: boolean;
     managerPosition?: string;
     representativeName?: string;
     unpaidDetails?: { year: number; period: string; unpaidAmount: number }[];
@@ -589,16 +591,12 @@ export const SalesManagement: React.FC = () => {
     return new Intl.NumberFormat("ko-KR").format(amount);
   };
 
-  // 휴대폰 번호 유효성 검사 헬퍼 함수 (한국 휴대폰 번호 형식에 한함)
-  const isValidMobileNumber = (num: string | null | undefined): boolean => {
-    if (!num) return false;
-    const cleanNum = num.replace(/[-\s]/g, "");
-    const mobilePattern = /^01[016789]\d{7,8}$/;
-    return mobilePattern.test(cleanNum);
-  };
-
   // 미수금 안내문자 모달 열기 및 자동 취합 핸들러
-  const handleOpenUnpaidSmsModal = (targetItem: any) => {
+  const handleOpenUnpaidSmsModal = (targetItem: {
+    name: string;
+    phone: string | null;
+    recipient?: ReturnType<typeof unpaidRecipient>;
+  }) => {
     // 1. targetItem.name(사업장명)과 동일한 모든 측정비 미수 건(측정비 > 입금액)을 수집
     const unpaidJournals = allMeasurementData.filter(item => {
       if (item.business_name !== targetItem.name) return false;
@@ -717,12 +715,13 @@ ${periodsText} 작업환경측정 수수료 미수금 ${formatAmt}원 이오니 
 
     setUnpaidSmsData({
       businessName: targetItem.name,
-      phone: representativePhone || targetItem.phone || "",
+      isUnpaidManager: !!targetItem.recipient,
+      phone: targetItem.recipient?.phone ?? (representativePhone || targetItem.phone || ""),
       smsBody: smsBody,
       unpaidTotal: totalUnpaidAmount,
       periodsText: periodsText,
-      managerName: representativeManagerName,
-      managerPosition: representativeManagerPosition,
+      managerName: targetItem.recipient?.managerName ?? representativeManagerName,
+      managerPosition: targetItem.recipient?.managerPosition ?? representativeManagerPosition,
       representativeName: representativeName,
       unpaidDetails: unpaidDetails
     });
@@ -1734,6 +1733,7 @@ ${periodsText} 작업환경측정 수수료 미수금 ${formatAmt}원 이오니 
                     representative: string | null;
                     unpaidType?: "both" | "business" | "national";
                     phone: string | null;
+                    recipient?: ReturnType<typeof unpaidRecipient>;
                   }> = [];
 
                   // 측정비 미수금 항목 추가
@@ -1762,6 +1762,7 @@ ${periodsText} 작업환경측정 수수료 미수금 ${formatAmt}원 이오니 
                         unpaidType = "national";
                       }
 
+                      const recipient = unpaidRecipient(item);
                       unpaidItems.push({
                         id: `measurement-${item.id}`,
                         measurementId: item.id,
@@ -1778,7 +1779,8 @@ ${periodsText} 작업환경측정 수수료 미수금 ${formatAmt}원 이오니 
                         designatedOffice: item.designated_office || null,
                         representative: item.representative_name || null,
                         unpaidType: unpaidType,
-                        phone: item.manager_mobile || null,
+                        recipient,
+                        phone: recipient?.phone || item.manager_mobile || null,
                       });
                     }
                   });
@@ -3376,13 +3378,13 @@ ${periodsText} 작업환경측정 수수료 미수금 ${formatAmt}원 이오니 
               </div>
               <div className="flex items-center gap-6 flex-wrap">
                 <div>
-                  <span className="font-semibold text-text-500">담당자 :</span>
+                  <span className="font-semibold text-text-500">{unpaidSmsData.isUnpaidManager ? "미수담당자" : "담당자"} :</span>
                   <span className="text-text-900 font-bold ml-1">{unpaidSmsData.managerName || "정보 없음"}</span>
                 </div>
-                <div>
+                {!unpaidSmsData.isUnpaidManager && <div>
                   <span className="font-semibold text-text-500">직위 :</span>
                   <span className="text-text-900 font-bold ml-1">{unpaidSmsData.managerPosition || "정보 없음"}</span>
-                </div>
+                </div>}
                 <div>
                   <span className="font-semibold text-text-500">연락처 :</span>
                   <span className="text-text-900 font-bold ml-1 font-mono">{unpaidSmsData.phone || "정보 없음"}</span>
@@ -3409,7 +3411,7 @@ ${periodsText} 작업환경측정 수수료 미수금 ${formatAmt}원 이오니 
             </div>
 
             <div className="space-y-1.5">
-              <label className="block text-sm font-semibold text-text-700">수신번호 (담당자 휴대폰)</label>
+              <label className="block text-sm font-semibold text-text-700">수신번호 ({unpaidSmsData.isUnpaidManager ? "미수담당 연락처" : "담당자 휴대폰"})</label>
               <Input
                 value={unpaidSmsData.phone}
                 onChange={(e) => setUnpaidSmsData({ ...unpaidSmsData, phone: e.target.value })}

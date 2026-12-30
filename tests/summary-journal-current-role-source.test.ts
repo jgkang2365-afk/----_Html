@@ -11,7 +11,10 @@ const previousDataApi = fs.readFileSync("app/api/journal/previous-data/route.ts"
 test("summary uses separate current Canonical role cells", () => {
   assert.match(summaryUi, /cell\("예비조사일"/);
   assert.match(summaryUi, /cell\("예비조사자", display\.preliminarySurveyors\)/);
-  assert.match(summaryUi, /cell\("측정자\(공시료\)", formatMeasurementPublicSampleAssignee\(display\)\)/);
+  assert.ok(summaryUi.includes('cell("측정자(공시료)", <PublicSampleDisplay model={display} />)'));
+  const publicSampleUi = fs.readFileSync("components/ui/PublicSampleCodeBadge.tsx", "utf8");
+  assert.ok(publicSampleUi.includes("name={assignment.assignee} code={assignment.publicSampleCode}"));
+  assert.ok(publicSampleUi.includes("name={model.measurementPublicSampleAssignee} code={model.publicSampleCode}"));
   assert.match(summaryUi, /cell\("측정 참여자", display\.measurementParticipants\)/);
   assert.doesNotMatch(summaryUi, /예비조사자명\(공시료 코드\)/);
 });

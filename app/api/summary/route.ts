@@ -9,6 +9,7 @@ import { buildOfficeJurisdictionDisplayLookup, toOfficeJurisdictionDisplayName }
 import { loadLaborOfficeDirectory } from "@/lib/labor-offices/address-resolver";
 import { buildPreliminarySurveyDisplayModel, measurementRolesForDisplay } from "@/lib/preliminary-survey-v2/display-model";
 import { collectMeasurementParticipantNames } from "@/lib/business/measurement-day-form";
+import { resolveTargetBusinessCategory } from "@/lib/business/target-classification";
 import { currentAssignmentsForDisplay, postSeptemberMeasurementDates } from "@/lib/preliminary-survey-v2/current-measurement";
 
 /**
@@ -157,7 +158,7 @@ export async function GET(request: NextRequest) {
             .in("code", chunk).order("code").range(from, to), row => row.code);
         }),
       readSummaryReferences(codes, "measurement_target_business", (chunk, from, to) => supabase.from("measurement_target_business")
-          .select("id, code, year, period, national_support_status, measurement_date, plan_manager, collaborators, daily_staff, measurer_id", { count: "exact" }).in("code", chunk).order("id").range(from, to), row => row.id),
+          .select("id, code, year, period, national_support_status, measurement_date, plan_manager, collaborators, daily_staff, measurer_id, business_category", { count: "exact" }).in("code", chunk).order("id").range(from, to), row => row.id),
     ]);
 
     // 측정사업장 맵 생성: 현재 연도/주기 정확 매칭을 우선하고, 없을 때만 코드별 최신 이력을 사용
@@ -213,7 +214,7 @@ export async function GET(request: NextRequest) {
 
     const targetIds = targets.map((target) => Number(target.id)).filter(Number.isInteger);
     const v2Plans = await readSummaryReferences(targetIds, "preliminary_survey_v2_plans", (chunk, from, to) => supabase.from("preliminary_survey_v2_plans")
-          .select("id, measurement_target_business_id, recommended_date, participant_user_ids, participant_names", { count: "exact" }).in("measurement_target_business_id", chunk).order("id").range(from, to), row => row.id);
+          .select("id, measurement_target_business_id, recommended_date, participant_user_ids, participant_names, survey_method", { count: "exact" }).in("measurement_target_business_id", chunk).order("id").range(from, to), row => row.id);
     const planIds = v2Plans.map(plan => String(plan.id));
     const v2Assignments = await readSummaryReferences(planIds, "preliminary_survey_v2_measurement_assignments", (chunk, from, to) => supabase.from("preliminary_survey_v2_measurement_assignments")
           .select("id, plan_id, measurement_date, assignee_user_id, survey_code, public_sample_code", { count: "exact" }).in("plan_id", chunk).order("id").range(from, to), row => row.id);
@@ -403,6 +404,9 @@ export async function GET(request: NextRequest) {
         measurement_days: journal.measurement_days,
         measurer: preliminaryDisplay.measurementParticipants === "-" ? null : preliminaryDisplay.measurementParticipants,
         preliminary_display: preliminaryDisplay,
+        preliminary_survey_date: preliminaryDisplay.preliminarySurveyDate,
+        preliminary_survey_method: v2Plan?.survey_method === "field" ? "방문"
+          : v2Plan?.survey_method === "phone" ? "유선" : null,
         public_sample_measurer: preliminaryDisplay.measurementPublicSampleAssignee === "-" ? null : preliminaryDisplay.measurementPublicSampleAssignee,
         preliminary_surveyor: preliminaryDisplay.preliminarySurveyors === "-" ? null : preliminaryDisplay.preliminarySurveyors,
         actual_measurer: preliminaryDisplay.measurementParticipants === "-" ? null : preliminaryDisplay.measurementParticipants,
@@ -425,6 +429,7 @@ export async function GET(request: NextRequest) {
           return isNaN(num as any) ? val : num;
         })(),
         business_number: journal.business_number,
+        business_category: resolveTargetBusinessCategory(exactTarget?.business_category, journal.business_category),
         industrial_accident_number: reference.industrial_accident_number || journal.industrial_accident_number,
         commencement_number: journal.commencement_number || mb?.commencement_number || null,
         national_support_status: nationalSupportStatus,
@@ -432,6 +437,8 @@ export async function GET(request: NextRequest) {
         manager_position: reference.manager_position || journal.manager_position || null,
         manager_mobile: reference.manager_mobile || findFirstPhoneLikeValue(managerName, journal.manager_mobile),
         manager_email: reference.manager_email || journal.manager_email || null,
+        unpaid_manager_name: journal.unpaid_manager_name,
+        unpaid_manager_mobile: journal.unpaid_manager_mobile,
         invoice_email: reference.invoice_email || journal.invoice_email || null,
         invoice_email_2: journal.invoice_email_2,
         address: journal.address,
@@ -445,6 +452,10 @@ export async function GET(request: NextRequest) {
         deposit_date_business: journal.deposit_date_business,
         deposit_amount_business_2: journal.deposit_amount_business_2,
         deposit_date_business_2: journal.deposit_date_business_2,
+        deposit_date_national: journal.deposit_date_national,
+        deposit_amount_national: journal.deposit_amount_national,
+        deposit_total: journal.deposit_total,
+        measurement_fee_total: journal.measurement_fee_total,
         measurement_fee_business: journal.measurement_fee_business,
         measurement_fee_national: journal.measurement_fee_national,
         special_notes: journal.special_notes,
