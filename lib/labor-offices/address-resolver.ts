@@ -38,7 +38,8 @@ export interface LaborOfficeAddressResolution {
 
 export const CURRENT_MASTER_ALIAS_NOTE = "현재 관서 마스터에 직접 연결";
 const HISTORICAL_OFFICE_ALIAS_NOTE = "관서 명칭 변경 이력";
-const ADMIN_SUFFIX_PATTERN = /[가-힣0-9]+(?:시|군|구|읍|면|동|리)/g;
+// 도로명이나 건물명 중간의 '시' 등을 행정구역 접미사로 해석하지 않는다.
+const ADMIN_SUFFIX_PATTERN = /[가-힣0-9]+(?:시|군|구|읍|면|동|리)(?![가-힣])/g;
 const DETAIL_SUFFIX_PATTERN = /(?:읍|면|동|리)$/;
 const SIGUNGU_SUFFIX_PATTERN = /(?:시|군|구)$/;
 const ADMINISTRATIVE_UNIT_SUFFIX_PATTERN = /(?:시|군|구)$/;
@@ -68,6 +69,8 @@ const SIDO_ALIASES: Array<[RegExp, string]> = [
   [/부산광역시|부산시/g, "부산"],
   [/대구광역시|대구시/g, "대구"],
   [/인천광역시|인천시/g, "인천"],
+  // 새 관할표와 종전 광주·전남 주소 양쪽에서 같은 광역권을 인식한다.
+  [/전남광주통합특별시/g, "전남 광주"],
   [/광주광역시/g, "광주"],
   [/대전광역시|대전시/g, "대전"],
   [/울산광역시|울산시/g, "울산"],
@@ -98,7 +101,7 @@ const emptyResolution = (
 function normalizeAdministrativeText(value: unknown): string {
   let normalized = String(value ?? "").normalize("NFKC");
   for (const [pattern, replacement] of SIDO_ALIASES) {
-    normalized = normalized.replace(pattern, replacement);
+    normalized = normalized.replace(pattern, replacement + " ");
   }
   return normalized
     .replace(/[·ㆍ/]/g, " ")
@@ -117,8 +120,10 @@ function extractSidos(value: unknown): Array<(typeof SIDO_NAMES)[number]> {
 }
 
 function extractAdminTokens(value: unknown): string[] {
-  return Array.from(
-    new Set(normalizeAdministrativeText(value).match(ADMIN_SUFFIX_PATTERN) || [])
+  const tokens = normalizeAdministrativeText(value).match(ADMIN_SUFFIX_PATTERN) || [];
+  // '대구'처럼 '구'로 끝나는 시도명은 구 단위 일치로 중복 집계하지 않는다.
+  return Array.from(new Set(tokens)).filter(
+    (token) => !SIDO_NAMES.includes(token as (typeof SIDO_NAMES)[number])
   );
 }
 
@@ -201,8 +206,14 @@ function scoreOfficeForAddress(address: string, office: LaborOfficeMasterRow): n
     .map((segment) => segment.trim())
     .filter(Boolean);
   let bestScore = 0;
+  let segmentSidos = referenceSidos;
 
   for (const segment of segments) {
+    // '대구 중구, 동구, ... 경북 경산시'에서 동구는 앞서 명시한 대구에만 속한다.
+    if (referenceSidos.length > 1) {
+      const explicitSidos = extractSidos(segment);
+      if (explicitSidos.length) segmentSidos = explicitSidos;
+    }
     const segmentTokens = extractAdminTokens(segment);
     const explicitSigunguMatches = segmentTokens.filter(
       (token) => SIGUNGU_SUFFIX_PATTERN.test(token) && addressTokens.has(token)
@@ -233,9 +244,17 @@ function scoreOfficeForAddress(address: string, office: LaborOfficeMasterRow): n
     ) {
       continue;
     }
+    // 읍·리 뒤에 별도 구역명까지 지정한 경우 그 구역에만 예외를 적용한다.
+    if (segmentDetails.length) {
+      const lastDetail = segmentDetails[segmentDetails.length - 1];
+      const normalized = normalizeAdministrativeText(segment);
+      const qualifier = normalized.slice(normalized.lastIndexOf(lastDetail) + lastDetail.length).trim();
+      if (qualifier && !compact(address).includes(compact(qualifier))) continue;
+    }
 
     const genericOnly = sigunguMatches.every((token) => GENERIC_DISTRICTS.has(token));
-    if (genericOnly && addressSidos.length === 0) continue;
+    // 동구·서구 등은 주소와 관할표의 시도가 일치해야 근거로 사용할 수 있다.
+    if (genericOnly && !addressSidos.some((sido) => segmentSidos.includes(sido))) continue;
 
     const score =
       100 +

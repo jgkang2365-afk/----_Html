@@ -14,6 +14,7 @@ const offices: LaborOfficeMasterRow[] = [
   ["GWANGJU_JEJU", "광주지방고용노동청 제주산재예방감독팀", "광주지방고용노동청", "제주특별자치도 제주시, 서귀포시"],
   ["CHEONAN", "대전지방고용노동청 천안지청", "천안지청", "천안시, 아산시, 당진시, 예산군"],
   ["BORYEONG", "대전지방고용노동청 보령지청", "보령지청", "보령시, 홍성군, 부여군, 서천군, 청양군"],
+  ["DAEGU", "대구지방고용노동청", "대구지방고용노동청", "대구광역시 중구, 동구, 수성구, 북구, 군위군, 경상북도 경산시, 영천시, 청도군"],
   ["DAEGU_SEOBU", "대구지방고용노동청 대구서부지청", "대구서부지청", "대구 달서구, 서구, 남구, 달성군, 경북 칠곡군(석적읍 중리 내 구미국가산업단지 제외), 성주군, 고령군"],
   ["GUMI", "대구지방고용노동청 구미지청", "구미지청", "구미시, 김천시, 칠곡군 석적읍 중리 구미국가산업단지"],
   ["PYEONGTAEK", "경기지방고용노동청 평택지청", "평택지청", "평택시, 오산시, 안성시"],
@@ -45,6 +46,7 @@ const persistenceByCode: Record<string, string> = {
   GWANGJU_JEJU: "광주지방고용노동청 제주지청",
   CHEONAN: "대전지방고용노동청 천안지청",
   BORYEONG: "대전지방고용노동청 보령지청",
+  DAEGU: "대구지방고용노동청",
   DAEGU_SEOBU: "대구지방고용노동청 서부지청",
   GUMI: "대구지방고용노동청 구미지청",
   PYEONGTAEK: "중부지방고용노동청 평택지청",
@@ -82,13 +84,21 @@ test("labor_offices 관할정보로 대표 주소를 office_code와 UI 약칭까
     ["제주특별자치도 서귀포시", "GWANGJU_JEJU", "광주"],
     ["광주광역시", "GWANGJU", "광주"],
     ["대전광역시 동구 대전로 277-12 (대성동)", "DAEJEON", "대전"],
+    ["대전광역시동구 대전로 277-12", "DAEJEON", "대전"],
+    ["대전광역시 동구 대전로 277-12 (대성동, 천안시티)", "DAEJEON", "대전"],
+    ["대구광역시중구", "DAEGU", "대구"],
     ["충남 천안시", "CHEONAN", "천안"],
     ["충남 보령시", "BORYEONG", "보령"],
     ["대구 달서구", "DAEGU_SEOBU", "대구서부"],
+    ["대구광역시 동구", "DAEGU", "대구"],
+    ["대구광역시 서구", "DAEGU_SEOBU", "대구서부"],
     ["경기 평택시", "PYEONGTAEK", "평택"],
     ["울산 동구", "ULSAN_DONGBU", "울산동부"],
     ["울산 남구", "ULSAN", "울산"],
     ["경북 칠곡군 일반 지역", "DAEGU_SEOBU", "대구서부"],
+    ["경북 칠곡군 석적읍 중리", "DAEGU_SEOBU", "대구서부"],
+    ["경북 칠곡군 석적읍 중리 일반 지역", "DAEGU_SEOBU", "대구서부"],
+    ["경북 칠곡군 석적읍 중리 구미국가 산업단지", "GUMI", "구미"],
     ["경북 칠곡군 석적읍 중리 구미국가산업단지", "GUMI", "구미"],
     ["충남 서산시", "SEOSAN", "서산"],
   ] as const;
@@ -100,6 +110,43 @@ test("labor_offices 관할정보로 대표 주소를 office_code와 UI 약칭까
     assert.equal(result.officeJurisdictionDisplay, display, address);
     assert.equal(result.officeJurisdictionPersistence, persistenceByCode[officeCode], address);
   }
+});
+
+test("통합특별시 관할표의 동구·서구가 타 시도의 관할청과 자동 지정지청을 바꾸지 않는다", () => {
+  const currentDirectory = {
+    offices: offices.map(office => office.office_code === "GWANGJU" ? {
+      ...office,
+      jurisdiction_reference: "전남광주통합특별시 광산구, 남구, 동구, 북구, 서구, 나주시, 담양군, 영광군, 장성군, 함평군, 화순군, 구례군, 곡성군",
+    } : office),
+    aliases,
+  };
+  for (const address of ["대전광역시 동구 대전로 277-12 (대성동)", "대전 서구"]) {
+    const result = resolveLaborOfficeAddressFromDirectory(address, currentDirectory);
+    assert.equal(result.officeCode, "DAEJEON", address);
+    assert.equal(result.officeJurisdictionDisplay, "대전");
+    assert.equal(result.officeJurisdictionPersistence, "대전지방고용노동청");
+    assert.equal(result.designatedOffice, "대전");
+  }
+  for (const [address, code] of [
+    ["광주광역시 동구", "GWANGJU"], ["전남광주통합특별시 서구", "GWANGJU"],
+    ["전라남도 나주시", "GWANGJU"], ["전남광주통합특별시 목포시", "MOKPO"],
+    ["부산광역시 동구", "BUSAN"], ["대구광역시 서구", "DAEGU_SEOBU"],
+    ["울산광역시 동구", "ULSAN_DONGBU"], ["경기도 광주시", "SEONGNAM"],
+    ["동구", null],
+  ] as const) {
+    assert.equal(resolveLaborOfficeAddressFromDirectory(address, currentDirectory).officeCode, code, address);
+  }
+});
+
+test("흔한 구 이름만으로 시도가 불명확한 관서를 선택하지 않는다", () => {
+  const unknownRegion = {
+    offices: offices.map(office => office.office_code === "GWANGJU"
+      ? { ...office, jurisdiction_reference: "동구, 서구" } : office),
+    aliases,
+  };
+  assert.equal(resolveLaborOfficeAddressFromDirectory("대전 동구", unknownRegion).officeCode, "DAEJEON");
+  assert.equal(resolveLaborOfficeAddressFromDirectory("경상북도 서구", directory).officeCode, null);
+  assert.equal(resolveLaborOfficeAddressFromDirectory("경상북도 동구", directory).officeCode, null);
 });
 
 test("광주광역시와 제주는 UI 약칭이 같아도 canonical office_code와 저장 alias가 다르다", () => {

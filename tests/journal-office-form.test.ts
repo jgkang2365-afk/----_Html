@@ -10,7 +10,9 @@ const offices = ["대전", "광주"].map(city => ({
   office_code: city,
   current_official_name: city + "지방고용노동청",
   current_short_name: city + "지방고용노동청",
-  jurisdiction_reference: city + "광역시",
+  jurisdiction_reference: city === "대전"
+    ? "대전광역시, 세종시, 충청남도 금산군, 공주시, 논산시, 계룡시"
+    : "전남광주통합특별시 광산구, 남구, 동구, 북구, 서구, 나주시, 담양군, 영광군, 장성군, 함평군, 화순군, 구례군, 곡성군",
 }));
 const aliases = offices.map(office => ({
   office_code: office.office_code,
